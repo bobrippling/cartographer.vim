@@ -81,7 +81,11 @@ M.check = function()
 
 			for name, summary in pairs(ents) do
 				if summary.uses == 0 then
-					table.insert(no_uses, ("Unused %s: \"%s\""):format(ty, name))
+					if not no_uses[ty] then
+						no_uses[ty] = {}
+					end
+
+					table.insert(no_uses[ty], name)
 				else
 					local tbl
 					local old_warn = ""
@@ -121,8 +125,9 @@ M.check = function()
 
 		-- only bother logging if there are some uses and not entire uses
 		if uses_script > 0 and uses_script < total_script then
-			for _, ent in pairs(no_uses) do
-				vim.health.warn(ent)
+			for ty, unused in pairs(no_uses) do
+				local unused_s = table.concat(unused, ", ")
+				vim.health.warn(("unused %s%s: %s"):format(ty, #unused > 1 and "s" or "", unused_s))
 			end
 			for _, ent in pairs(old_uses) do
 				vim.health.warn(ent)
