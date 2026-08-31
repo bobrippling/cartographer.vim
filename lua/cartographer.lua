@@ -1,33 +1,99 @@
 local M = {}
 
+---@type string?
 local DIR_LOG = vim.fn.stdpath("log")
 local FNAME_LOG = DIR_LOG .. "/cartographer.log"
 local FNAME_LOG_NOTFOUND = DIR_LOG .. "/cartographer_rejects.log"
 DIR_LOG = nil
 
-local replace_placeholders
-local scriptname
-local log_timestamp
-local log_entry
-local log_create
-local log_hooked
-local serialize_table
-local save_table
-local load_table
-local fname_to_sid
-local emit_err
-local nil_or_zero
-local can_remap_mode
-local hook_cmd
-local hook_keymap
-local already_hooked
-local preprocess_cmd
-local make_plug_mapping_lhs
-local unhook_cmd
-local unhook_keymap
-local unhook
-local hook_all
+---@class Timestamps
+---@field earliest integer Unix timestamp
+---@field latest integer Unix timestamp
+---@field uses integer Accumulated use count
+---@field uses_this_session integer? Use count
 
+---@class ScriptTypeEntries
+---@field command { [string]: Timestamps } Keyed by command name
+---@field mapping { [string]: Timestamps } Keyed by mapping lhs
+---@field abbrev  { [string]: Timestamps }? Keyed by abbreviation lhs
+
+---@class HookedTypeEntries
+---@field command { [string]: vim.api.keyset.command_info } Original command definitions, keyed by name
+---@field mapping { [string]: vim.api.keyset.get_keymap }     Original mapping definitions, keyed by lhs
+---@field abbrev  { [string]: vim.api.keyset.get_keymap }?    Original abbreviation definitions, keyed by lhs
+
+---@class HookError
+---@field if_exists boolean? Raise an error if already hooked
+---@field invalid boolean? Raise an error if the mapping cannot be hooked
+
+---@class UsageStat
+---@field uses     integer
+---@field earliest integer?
+---@field latest   integer?
+
+---@class UsageSummaryEntry
+---@field mapping { [string]: UsageStat }?
+---@field command { [string]: UsageStat }?
+
+---@alias UsageSummary { [string]: UsageSummaryEntry }
+
+---@alias HookType "command" | "mapping" | "abbrev"
+
+-- Forward declarations
+---@type fun(str: string, values: table<string, any>): string, integer
+local replace_placeholders
+---@type fun(sid: integer, default: boolean|nil): string?
+local scriptname
+---@type fun(sid: integer, ty: HookType, entry: string)
+local log_timestamp
+---@type fun(map: { [integer]: any }, sid: integer, ty: HookType): table
+local log_entry
+---@type fun(sid: integer, ty: HookType, desc: string): Timestamps
+local log_create
+---@type fun(sid: integer, type: HookType, desc: string, orig: vim.api.keyset.get_keymap|vim.api.keyset.command_info)
+local log_hooked
+---@type fun(tbl: table): string
+local serialize_table
+---@type fun(tbl: table, filename: string): boolean
+local save_table
+---@type fun(filename: string): table?
+local load_table
+---@type fun(fname: string, home: string): integer?
+local fname_to_sid
+---@type fun(msg: string)
+local emit_err
+---@type fun(x: any): boolean
+local nil_or_zero
+---@type fun(mode: string): boolean
+local can_remap_mode
+---@type fun(cmd: vim.api.keyset.command_info, err: HookError|boolean)
+local hook_cmd
+---@type fun(mapping: vim.api.keyset.get_keymap, err: HookError, ty: HookType)
+local hook_keymap
+---@type fun(map: vim.api.keyset.get_keymap|vim.api.keyset.command_info): boolean
+local already_hooked
+---@type fun(cmd: vim.api.keyset.command_info)
+local preprocess_cmd
+---@type fun(mapping: vim.api.keyset.get_keymap): string
+local make_plug_mapping_lhs
+---@type fun(cmd_obj: vim.api.keyset.command_info, err: HookError|boolean)
+local unhook_cmd
+---@type fun(mapping_obj: vim.api.keyset.get_keymap, err: HookError, ty: HookType)
+local unhook_keymap
+---@type fun(name: string, err: HookError|boolean, hook_type: HookType, cb: fun(orig: any))
+local unhook
+---@type fun()
+local hook_all
+---@type fun() -- TODO: not yet implemented
+local unhook_keymaps
+---@type fun() -- TODO: not yet implemented
+local unhook_cmds
+---@type fun(tbl: { [integer|string]: ScriptTypeEntries }, has_sid: boolean)
+local show_entries
+---@type fun(fname: string, vimruntime: string?): boolean
+local is_runtime_script
+
+---@type { [integer]: ScriptTypeEntries }
 local scriptlog = {} --[[
 	{
 		[sid] = {
@@ -47,6 +113,8 @@ local scriptlog = {} --[[
 		uses_this_session = number | nil
 	}
 ]]
+
+---@type { [integer]: HookedTypeEntries }
 local hooked = {} --[[
 	{
 		[sid] = {
@@ -56,10 +124,14 @@ local hooked = {} --[[
 	}
 ]]
 
+---@type string[]
 local unhookable = {}
+---@type { [string]: ScriptTypeEntries }
 local scripts_gone = {} -- { [fname] = <types> }
+---@type boolean
 local drop_scripts_gone = false
 
+---@return nil
 local function hook_keymaps()
 	local keymap = vim.api.nvim_get_keymap('')
 	for _, mapping in pairs(keymap) do
@@ -72,14 +144,22 @@ local function hook_keymaps()
 	end
 end
 
+---@param map vim.api.keyset.get_keymap|vim.api.keyset.command_info
+---@return boolean
 function already_hooked(map)
 	return map.desc and map.desc:match("^cartographer: ")
 end
 
+---@param mapping vim.api.keyset.get_keymap
+---@return string
 function make_plug_mapping_lhs(mapping)
 	return "<Plug>(cart_" .. mapping.lhs .. ")"
 end
 
+---@param mapping vim.api.keyset.get_keymap
+---@param err HookError
+---@param ty HookType
+---@return nil
 function hook_keymap(mapping, err, ty)
 	if already_hooked(mapping) then
 		if err.if_exists then
@@ -187,10 +267,15 @@ function hook_keymap(mapping, err, ty)
 	)
 end
 
+---@param mode string
+---@return boolean
 function can_remap_mode(mode)
 	return mode:gsub("%s+", ""):len() > 0
 end
 
+---@param d table<string, any>
+---@param key string
+---@return nil
 local function ensure_int(d, key)
 	local n = type(d[key]) == "string" and d[key]:match("^(%d+)$")
 
@@ -199,6 +284,7 @@ local function ensure_int(d, key)
 	end
 end
 
+---@return nil
 local function hook_cmds()
 	local cmds = vim.api.nvim_get_commands {}
 
@@ -210,13 +296,17 @@ local function hook_cmds()
 	end
 end
 
+---@param cmd vim.api.keyset.command_info
+---@return nil
 function preprocess_cmd(cmd)
+	---@diagnostic disable: inject-field
 	if cmd.nargs:match("^[01]$") ~= nil then
 		cmd.nargs = tonumber(cmd.nargs)
 	end
 
 	-- convert in to out
 	if cmd.range == "." then
+		---@diagnostic disable-next-line: assign-type-mismatch
 		cmd.range = true
 	end
 
@@ -238,8 +328,12 @@ function preprocess_cmd(cmd)
 			cmd.complete = cmd.complete .. "," .. cmd.complete_arg
 		end
 	end
+	---@diagnostic enable: inject-field
 end
 
+---@param cmd vim.api.keyset.command_info
+---@param err HookError|boolean
+---@return nil
 function hook_cmd(cmd, err)
 	if already_hooked(cmd) then
 		if err.if_exists then
@@ -372,6 +466,10 @@ function hook_cmd(cmd, err)
 	)
 end
 
+---@param name string command-name or mapping-lhs being unhooked
+---@param hook_type HookType
+---@param cb fun(orig: vim.api.keyset.get_keymap|vim.api.keyset.command_info) Called with the saved original definition
+---@return nil
 function unhook(name, err, hook_type, cb)
 	-- restore original command/mapping, don't delete
 	local orig
@@ -397,6 +495,9 @@ function unhook(name, err, hook_type, cb)
 	hooked[sid][hook_type][name] = nil
 end
 
+---@param cmd_obj vim.api.keyset.command_info
+---@param err HookError|boolean
+---@return nil
 function unhook_cmd(cmd_obj, err)
 	unhook(cmd_obj.name, err, "command", function(orig)
 		--preprocess_cmd(orig) -- TODO: only do this once? necessary at all? think so
@@ -425,6 +526,10 @@ function unhook_cmd(cmd_obj, err)
 	end)
 end
 
+---@param mapping_obj vim.api.keyset.get_keymap
+---@param err HookError
+---@param ty HookType
+---@return nil
 function unhook_keymap(mapping_obj, err, ty)
 	unhook(mapping_obj.lhs, err, ty, function(orig)
 		-- delete the <Plug> keymap we installed (if we did)
@@ -458,6 +563,10 @@ function unhook_keymap(mapping_obj, err, ty)
 	end)
 end
 
+---@param str string    The command string containing placeholders
+---@param values table<string, any> Map of placeholder names to their values
+---@return string       The string with all placeholders substituted
+---@return integer      Number of substitutions made (from `string.gsub`)
 function replace_placeholders(str, values)
 	return str:gsub("<(.-)>", function(key)
 		local prefix, name = key:match("^(.-)%-(.+)$")
@@ -493,6 +602,9 @@ function replace_placeholders(str, values)
 	end)
 end
 
+---@param sid integer   Script ID (from `getscriptinfo`)
+---@param default boolean|nil When `true`, return `"<builtin?>"` for unknown SIDs instead of `nil`
+---@return string?      Script path, or `nil` / `"<builtin?>"` for unresolvable SIDs
 function scriptname(sid, default)
 	if sid > 0 then
 		return vim.fn.getscriptinfo { sid = sid }[1].name
@@ -500,6 +612,10 @@ function scriptname(sid, default)
 	return default and "<builtin?>" or nil
 end
 
+---@param map { [integer]: any }
+---@param sid integer
+---@param ty  HookType
+---@return table
 function log_entry(map, sid, ty)
 	local log = map[sid]
 	if not log then
@@ -514,11 +630,20 @@ function log_entry(map, sid, ty)
 	return t
 end
 
+---@param sid  integer
+---@param type HookType
+---@param desc string  Command name or mapping lhs
+---@param orig vim.api.keyset.get_keymap|vim.api.keyset.command_info
+---@return nil
 function log_hooked(sid, type, desc, orig)
 	local entry = log_entry(hooked, sid, type)
 	entry[desc] = orig
 end
 
+---@param sid  integer
+---@param ty   HookType
+---@param desc string  Command name or mapping lhs
+---@return Timestamps
 function log_create(sid, ty, desc)
 	local entry = log_entry(scriptlog, sid, ty)
 	local ent = entry[desc]
@@ -529,6 +654,10 @@ function log_create(sid, ty, desc)
 	return ent
 end
 
+---@param sid   integer
+---@param ty    HookType
+---@param entry string  Command name or mapping lhs
+---@return nil
 function log_timestamp(sid, ty, entry)
 	local ent = log_create(sid, ty, entry)
 
@@ -541,6 +670,9 @@ function log_timestamp(sid, ty, entry)
 	ent.uses_this_session = (ent.uses_this_session or 0) + 1
 end
 
+---@param tbl      table
+---@param filename string
+---@return boolean success `true` if the file was written successfully
 function save_table(tbl, filename)
 	local file = io.open(filename, "w")
 	if not file then
@@ -551,6 +683,8 @@ function save_table(tbl, filename)
 	return true
 end
 
+---@param filename string
+---@return table? decoded table, or `nil` if the file could not be opened
 function load_table(filename)
 	local file = io.open(filename, "r")
 	if not file then
@@ -566,6 +700,9 @@ function load_table(filename)
 	return x
 end
 
+---@param fname string  Absolute or `~/`-prefixed path to the script
+---@param home  string  Expanded home directory (used to resolve `~/`)
+---@return integer?     The SID, or `nil` if the script is not loaded
 function fname_to_sid(fname, home)
 	fname = fname:gsub("^~/", home, 1)
 
@@ -577,21 +714,29 @@ function fname_to_sid(fname, home)
 	end
 end
 
+---@param msg string
+---@return nil
 function emit_err(msg) -- can't handle single quotes
 	vim.cmd.echohl("Error")
 	vim.cmd.echom(("'%s'"):format(msg))
 	vim.cmd.echohl("None")
 end
 
+---@param x any
+---@return boolean
 function nil_or_zero(x)
 	return x == nil or x == 0
 end
 
+---@return nil
 function hook_all()
 	hook_cmds()
 	hook_keymaps()
 end
 
+---@param tbl      { [integer|string]: ScriptTypeEntries }
+---@param has_sid  boolean  When `true`, keys are SIDs; when `false`, they are file-paths
+---@return nil
 function show_entries(tbl, has_sid)
 	for sid_or_fname, types in pairs(tbl) do
 		local latest, earliest
@@ -622,6 +767,9 @@ function show_entries(tbl, has_sid)
 	end
 end
 
+---@param fname      string
+---@param vimruntime string? Defaults to `vim.env.VIMRUNTIME`
+---@return boolean
 function is_runtime_script(fname, vimruntime)
 	if vimruntime == nil then
 		vimruntime = vim.env.VIMRUNTIME
@@ -630,6 +778,7 @@ function is_runtime_script(fname, vimruntime)
 	return fname:sub(1, #vimruntime) == vimruntime
 end
 
+---@return nil
 function M.install()
 	hook_all()
 
@@ -668,6 +817,7 @@ function M.install()
 	end
 end
 
+---@return nil
 function M.save_stats()
 	local log_with_scriptnames = {}
 
@@ -747,6 +897,8 @@ function M.save_stats()
 	save_table(log_with_scriptnames, FNAME_LOG)
 end
 
+---@param q_bang string Empty string for a normal call; `"!"` to include zero-use scripts
+---@return nil
 function M.show_log(q_bang)
 	show_entries(scriptlog, true)
 
@@ -763,6 +915,9 @@ function M.show_log(q_bang)
 	end
 end
 
+---@param args    string[]  Either `{}` (hook all) or `{ type, name }` (hook one)
+---@param q_bang  string    `"!"` to suppress "already hooked" errors
+---@return nil
 function M.hook(args, q_bang)
 	local function usage()
 		error("usage: hook | hook <type> <name>")
@@ -813,6 +968,9 @@ function M.hook(args, q_bang)
 	end
 end
 
+---@param args    string[]  Either `{}` (unhook all) or `{ type, name }` (unhook one)
+---@param q_bang  string    `"!"` to suppress "not hooked" errors
+---@return nil
 function M.unhook(args, q_bang)
 	-- TODO: merge this code with M.hook()
 	local function usage()
@@ -862,6 +1020,9 @@ function M.unhook(args, q_bang)
 	end
 end
 
+---@param type HookType
+---@param name string   Command name or mapping lhs
+---@return integer      Total use count across all sessions
 function M.uses(type, name)
 	local uses = 0
 	local found = false
@@ -904,10 +1065,12 @@ function M.uses(type, name)
 	return uses
 end
 
+---@return nil
 function M.clear()
 	scriptlog = {}
 end
 
+---@return UsageSummary  Keyed by script file-path
 function M.usage_summary()
 	local summary = {} --[[
 		{ [fname] = {
@@ -954,10 +1117,13 @@ function M.usage_summary()
 	return summary
 end
 
+---@return string[]
 function M.unhookable()
 	return unhookable
 end
 
+---@param q_bang string `"!"` to toggle the "drop missing scripts on next save" flag
+---@return nil
 function M.rejects(q_bang)
 	local bang = q_bang:len() > 0
 
