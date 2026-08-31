@@ -129,7 +129,7 @@ local hooked = {} --[[
 ]]
 
 ---@type string[]
-local unhookable = {}
+local unhookable_cmds = {}
 ---@type { [string]: ScriptTypeEntries }
 local scripts_gone = {} -- { [fname] = <types> }
 ---@type boolean
@@ -295,7 +295,7 @@ local function hook_cmds()
 	for _, cmd in pairs(cmds) do
 		local ok, e = pcall(hook_cmd, cmd, false)
 		if not ok then
-			table.insert(unhookable, e.msg)
+			table.insert(unhookable_cmds, e.msg)
 		end
 	end
 end
@@ -1123,7 +1123,7 @@ end
 
 ---@return string[]
 function M.unhookable()
-	return unhookable
+	return unhookable_cmds
 end
 
 ---@param q_bang string `"!"` to toggle the "drop missing scripts on next save" flag
