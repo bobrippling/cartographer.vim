@@ -20,8 +20,9 @@ local function stats(summary)
 	end
 
 	if earliest then
-		local earliest_str = os.date("%Y-%m-%d %H:%M:%S", earliest)
-		local latest_str = os.date("%Y-%m-%d %H:%M:%S", latest)
+		-- @as: format string guarantees string
+		local earliest_str = os.date("%Y-%m-%d %H:%M:%S", earliest) --[[@as string]]
+		local latest_str = os.date("%Y-%m-%d %H:%M:%S", latest) --[[@as string]]
 		return earliest_str, latest_str
 	end
 end
