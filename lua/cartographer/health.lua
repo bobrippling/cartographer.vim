@@ -1,5 +1,8 @@
 local M = {}
 
+---@param summary UsageSummary
+---@return string? earliest Formatted as `"YYYY-MM-DD HH:MM:SS"`, or `nil` if no stats exist
+---@return string? latest  Formatted as `"YYYY-MM-DD HH:MM:SS"`, or `nil` if no stats exist
 local function stats(summary)
 	local earliest, latest
 
@@ -23,6 +26,7 @@ local function stats(summary)
 	end
 end
 
+---@return nil
 M.check = function()
 	local C = require("cartographer")
 	local script_summary = C.usage_summary()
@@ -41,6 +45,8 @@ M.check = function()
 		vim.health.warn(ent)
 	end
 
+	---@param entry UsageSummaryEntry
+	---@return number fraction In the range `[0, 1]`
 	function entry_use_percent(entry)
 		local uses = 0
 		local total = 0
@@ -67,8 +73,11 @@ M.check = function()
 
 	for _, fname in pairs(script_summary_keys) do
 		local types = script_summary[fname]
+		---@type string[]
 		local used = {}
+		---@type table<HookType, string[]>
 		local no_uses = {}
+		---@type string[]
 		local old_uses = {}
 		local uses_script = 0
 		local total_script = 0
