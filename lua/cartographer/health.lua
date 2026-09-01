@@ -8,12 +8,12 @@ local function stats(summary)
 
 	for _, types in pairs(summary) do
 		for _, ents in pairs(types) do
-			for _, summary in pairs(ents) do
-				if earliest == nil or (summary.earliest and summary.earliest < earliest) then
-					earliest = summary.earliest
+			for _, entry in pairs(ents) do
+				if earliest == nil or (entry.earliest and entry.earliest < earliest) then
+					earliest = entry.earliest
 				end
-				if latest == nil or (summary.latest and summary.latest > latest) then
-					latest = summary.latest
+				if latest == nil or (entry.latest and entry.latest > latest) then
+					latest = entry.latest
 				end
 			end
 		end
@@ -48,7 +48,7 @@ M.check = function()
 
 	---@param entry UsageSummaryEntry
 	---@return number fraction In the range `[0, 1]`
-	function entry_use_percent(entry)
+	local function entry_use_percent(entry)
 		local uses = 0
 		local total = 0
 
