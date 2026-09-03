@@ -17,6 +17,11 @@ DIR_LOG = nil
 ---@field mapping { [string]: Timestamps } Keyed by mapping lhs
 ---@field abbrev  { [string]: Timestamps }? Keyed by abbreviation lhs
 
+---@class CartographerCmd : vim.api.keyset.command_info
+---@field nargs  string|number|nil  Normalised: numeric `"0"`/`"1"` are converted to `number` by `preprocess_cmd`
+---@field range  string|boolean|nil Normalised: `"."` becomes `true`; dropped when `count` is also present
+---@field count  string|number|nil  Normalised: may be converted to `number` by `preprocess_cmd`
+
 ---@class HookedTypeEntries
 ---@field command { [string]: vim.api.keyset.command_info } Original command definitions, keyed by name
 ---@field mapping { [string]: vim.api.keyset.get_keymap }     Original mapping definitions, keyed by lhs
@@ -72,7 +77,7 @@ local hook_cmd
 local hook_keymap
 ---@type fun(map: vim.api.keyset.get_keymap|vim.api.keyset.command_info): boolean
 local already_hooked
----@type fun(cmd: vim.api.keyset.command_info)
+---@type fun(cmd: vim.api.keyset.command_info): CartographerCmd
 local preprocess_cmd
 ---@type fun(mapping: vim.api.keyset.get_keymap): string
 local make_plug_mapping_lhs
@@ -296,17 +301,18 @@ local function hook_cmds()
 	end
 end
 
----@param cmd vim.api.keyset.command_info
----@return nil
-function preprocess_cmd(cmd)
-	---@diagnostic disable: inject-field
+---@param in_cmd vim.api.keyset.command_info
+---@return CartographerCmd
+function preprocess_cmd(in_cmd)
+	---@type CartographerCmd
+	local cmd = in_cmd --[[@as CartographerCmd]] -- narrow / convert to our type
+
 	if cmd.nargs:match("^[01]$") ~= nil then
 		cmd.nargs = tonumber(cmd.nargs)
 	end
 
 	-- convert in to out
 	if cmd.range == "." then
-		---@diagnostic disable-next-line: assign-type-mismatch
 		cmd.range = true
 	end
 
@@ -328,7 +334,8 @@ function preprocess_cmd(cmd)
 			cmd.complete = cmd.complete .. "," .. cmd.complete_arg
 		end
 	end
-	---@diagnostic enable: inject-field
+
+	return cmd
 end
 
 ---@param cmd vim.api.keyset.command_info
@@ -374,7 +381,7 @@ function hook_cmd(cmd, err)
 
 	-- TODO: handle cmd.buffer
 
-	preprocess_cmd(cmd)
+	cmd = preprocess_cmd(cmd)
 
 	log_hooked(cmd.script_id, "command", cmd.name, cmd)
 
