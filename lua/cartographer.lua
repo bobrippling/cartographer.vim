@@ -215,7 +215,7 @@ function hook_keymap(mapping, err, ty)
 		mapping.lhs,
 		"", --mapping.rhs, -- ignored
 		{
-			noremap = mapping.noremap,
+			noremap = mapping.noremap == 1 or nil,
 			nowait = not nil_or_zero(mapping.nowait),
 			script = not nil_or_zero(mapping.script),
 			silent = not nil_or_zero(mapping.silent),
@@ -552,13 +552,13 @@ function unhook_keymap(mapping_obj, ty)
 			orig.lhs,
 			orig.rhs,
 			{
-				noremap = orig.noremap,
+				noremap = orig.noremap == 1 or nil,
 				nowait = not nil_or_zero(orig.nowait),
 				script = not nil_or_zero(orig.script),
 				silent = not nil_or_zero(orig.silent),
 				--abbr = orig.abbr, -- implied by `orig.mode`
 				--buffer = orig.buffer, TODO
-				expr = orig.expr,
+				expr = orig.expr == 1 or nil,
 				--replace_keycodes = true, -- this requires `expr`
 
 				desc =
