@@ -477,7 +477,7 @@ end
 ---@param hook_type HookType
 ---@param cb fun(orig: vim.api.keyset.get_keymap|vim.api.keyset.command_info) Called with the saved original definition
 ---@return nil
-function unhook(name, err, hook_type, cb)
+function unhook(name, hook_type, cb)
 	-- restore original command/mapping, don't delete
 	local orig
 	local sid
@@ -503,10 +503,9 @@ function unhook(name, err, hook_type, cb)
 end
 
 ---@param cmd_obj vim.api.keyset.command_info
----@param err HookError|boolean
 ---@return nil
-function unhook_cmd(cmd_obj, err)
-	unhook(cmd_obj.name, err, "command", function(orig)
+function unhook_cmd(cmd_obj)
+	unhook(cmd_obj.name, "command", function(orig)
 		--preprocess_cmd(orig) -- TODO: only do this once? necessary at all? think so
 
 		vim.api.nvim_create_user_command(
@@ -534,11 +533,10 @@ function unhook_cmd(cmd_obj, err)
 end
 
 ---@param mapping_obj vim.api.keyset.get_keymap
----@param err HookError
 ---@param ty HookType
 ---@return nil
-function unhook_keymap(mapping_obj, err, ty)
-	unhook(mapping_obj.lhs, err, ty, function(orig)
+function unhook_keymap(mapping_obj, ty)
+	unhook(mapping_obj.lhs, ty, function(orig)
 		-- delete the <Plug> keymap we installed (if we did)
 		if not nil_or_zero(orig.silent) then
 			local plug_mapping = make_plug_mapping_lhs(orig)
@@ -976,15 +974,13 @@ function M.hook(args, q_bang)
 end
 
 ---@param args    string[]  Either `{}` (unhook all) or `{ type, name }` (unhook one)
----@param q_bang  string    `"!"` to suppress "not hooked" errors
 ---@return nil
-function M.unhook(args, q_bang)
+function M.unhook(args)
 	-- TODO: merge this code with M.hook()
 	local function usage()
 		error("usage: unhook | unhook <type> <name>")
 	end
 	local type, name
-	local bang = q_bang:len() > 0
 
 	if #args == 2 then
 		type, name = unpack(args)
@@ -1005,7 +1001,7 @@ function M.unhook(args, q_bang)
 
 		for i, mapping in pairs(keymap) do
 			if mapping.lhs == name then
-				unhook_keymap(mapping, { if_exists = not bang, invalid = true }, type)
+				unhook_keymap(mapping, type)
 				found = true
 			end
 		end
@@ -1014,7 +1010,7 @@ function M.unhook(args, q_bang)
 
 		for _, cmd in pairs(cmds) do
 			if cmd.name == name then
-				unhook_cmd(cmd, not bang)
+				unhook_cmd(cmd)
 				found = true
 			end
 		end

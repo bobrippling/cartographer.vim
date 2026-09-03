@@ -37,7 +37,7 @@ endfunction
 
 command! -bang -bar CartographerLog lua require('cartographer').show_log(<q-bang>)
 command! -bar -nargs=* -bang -complete=customlist,CartographerHookComplete CartographerHook lua require('cartographer').hook({<f-args>}, <q-bang>)
-command! -bar -nargs=* -bang -complete=customlist,CartographerHookComplete CartographerUnhook lua require('cartographer').unhook({<f-args>}, <q-bang>)
+command! -bar -nargs=* -complete=customlist,CartographerHookComplete CartographerUnhook lua require('cartographer').unhook({<f-args>})
 
 command! -bar CartographerDontSave aug CartographerExit | au! | aug END
 command! -bar -bang CartographerRejects lua require('cartographer').rejects(<q-bang>)
