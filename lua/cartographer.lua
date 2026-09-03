@@ -57,8 +57,6 @@ local log_entry
 local log_create
 ---@type fun(sid: integer, type: HookType, desc: string, orig: vim.api.keyset.get_keymap|vim.api.keyset.command_info)
 local log_hooked
----@type fun(tbl: table): string
-local serialize_table
 ---@type fun(tbl: table, filename: string): boolean
 local save_table
 ---@type fun(filename: string): table?
@@ -425,7 +423,7 @@ function hook_cmd(cmd, err)
 						)
 						:gsub(
 							"%f[%a]s:",
-							function(key)
+							function()
 								return ("<SNR>%d_"):format(cmd.script_id)
 							end
 						)
@@ -747,8 +745,8 @@ function show_entries(tbl, has_sid)
 		local latest, earliest
 		local uses = 0
 
-		for _ty, entries in pairs(types) do
-			for _entry, stat in pairs(entries) do
+		for _, entries in pairs(types) do
+			for _, stat in pairs(entries) do
 				uses = uses + stat.uses
 				if latest == nil or stat.latest > latest then
 					latest = stat.latest
@@ -840,7 +838,7 @@ function M.save_stats()
 		-- earliest <-- min()
 
 		if drop_scripts_gone then
-			for fname, _types in pairs(scripts_gone) do
+			for fname, _ in pairs(scripts_gone) do
 				existing[fname] = nil
 				if vim.o.verbose >= 1 then
 					print(("Dropping %q"):format(fname))
@@ -908,7 +906,7 @@ function M.show_log(q_bang)
 	show_entries(scriptlog, true)
 
 	if q_bang:len() > 0 then
-		for sid, _types in pairs(hooked) do
+		for sid, _ in pairs(hooked) do
 			if not scriptlog[sid] then
 				local fname = scriptname(sid, false)
 
@@ -949,7 +947,7 @@ function M.hook(args, q_bang)
 	if type == "mapping" or type == "abbrev" then
 		local keymap = type == "mapping" and vim.api.nvim_get_keymap('') or vim.api.nvim_get_keymap('!a')
 
-		for i, mapping in pairs(keymap) do
+		for _, mapping in pairs(keymap) do
 			if mapping.lhs == name then
 				hook_keymap(mapping, { if_exists = not bang, invalid = true }, type)
 				found = true
@@ -999,7 +997,7 @@ function M.unhook(args)
 	if type == "mapping" or type == "abbrev" then
 		local keymap = type == "mapping" and vim.api.nvim_get_keymap('') or vim.api.nvim_get_keymap('!a')
 
-		for i, mapping in pairs(keymap) do
+		for _, mapping in pairs(keymap) do
 			if mapping.lhs == name then
 				unhook_keymap(mapping, type)
 				found = true
@@ -1048,8 +1046,8 @@ function M.uses(type, name)
 
 	if not found then
 		local is_hooked = false
-		for _sid, hooked_types in pairs(hooked) do
-			for name_, _orig in pairs(hooked_types[type] or {}) do
+		for _, hooked_types in pairs(hooked) do
+			for name_, _ in pairs(hooked_types[type] or {}) do
 				if name_ == name then
 					is_hooked = true
 					goto fin
@@ -1089,7 +1087,7 @@ function M.usage_summary()
 			summary[fname] = {}
 
 			for ty, hook_entries in pairs(hooked_types) do
-				for entry, _orig in pairs(hook_entries) do
+				for entry, _ in pairs(hook_entries) do
 					local stat = scriptlog[sid]
 						and scriptlog[sid][ty]
 						and scriptlog[sid][ty][entry]
