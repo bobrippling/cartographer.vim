@@ -715,7 +715,7 @@ function fname_to_sid(fname, home)
 	local info = vim.fn.getscriptinfo { name = "^" .. fname .. "$" } -- not perfect
 	for _, script in pairs(info) do
 		if script.name == fname then
-			return script.sid
+			return script.sid --[[@as integer]] -- actually integer
 		end
 	end
 end
@@ -768,7 +768,7 @@ function show_entries(tbl, has_sid)
 			latest_str,
 			uses,
 			uses == 1 and "" or "s",
-			has_sid and scriptname(sid_or_fname, true) or sid_or_fname
+			has_sid and scriptname(sid_or_fname --[[@as integer]], true) or sid_or_fname
 		))
 	end
 end
