@@ -83,7 +83,8 @@ local make_plug_mapping_lhs
 local unhook_cmd
 ---@type fun(mapping_obj: vim.api.keyset.get_keymap, err: HookError, ty: HookType)
 local unhook_keymap
----@type fun(name: string, err: HookError|boolean, hook_type: HookType, cb: fun(orig: any))
+---@type     fun(name: string, hook_type: "command",          cb: fun(orig: vim.api.keyset.command_info))
+---@overload fun(name: string, hook_type: "mapping"|"abbrev", cb: fun(orig: vim.api.keyset.get_keymap))
 local unhook
 ---@type fun()
 local hook_all
@@ -471,10 +472,11 @@ function hook_cmd(cmd, err)
 	)
 end
 
----@param name string command-name or mapping-lhs being unhooked
----@param hook_type HookType
----@param cb fun(orig: vim.api.keyset.get_keymap|vim.api.keyset.command_info) Called with the saved original definition
+---@param name string
+---@param hook_type "command"
+---@param cb fun(orig: vim.api.keyset.command_info)
 ---@return nil
+---@overload fun(name: string, hook_type: "mapping"|"abbrev", cb: fun(orig: vim.api.keyset.get_keymap))
 function unhook(name, hook_type, cb)
 	-- restore original command/mapping, don't delete
 	local orig
@@ -531,10 +533,11 @@ function unhook_cmd(cmd_obj)
 end
 
 ---@param mapping_obj vim.api.keyset.get_keymap
----@param ty HookType
+---@param ty "abbrev"|"mapping"
 ---@return nil
 function unhook_keymap(mapping_obj, ty)
 	unhook(mapping_obj.lhs, ty, function(orig)
+		---@cast orig vim.api.keyset.get_keymap -- can't overload based on non-literals
 		-- delete the <Plug> keymap we installed (if we did)
 		if not nil_or_zero(orig.silent) then
 			local plug_mapping = make_plug_mapping_lhs(orig)
