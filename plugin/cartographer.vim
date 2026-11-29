@@ -1,4 +1,4 @@
-" Replaces all maps, gathers statistics on use
+" Observes use of commands, maps and abbreviations via `:h CmdAtom`, gathers statistics on use
 
 " inspired by plug.vim, plug#end()
 
@@ -12,6 +12,9 @@ endif
 
 if !has("nvim")
 	throw "cartographer: can't install hooks - need neovim"
+endif
+if !exists('##CmdAtom')
+	throw "cartographer: this Neovim build does not support the `CmdAtom` autocmd event (:h CmdAtom); cartographer requires it and has no fallback"
 endif
 
 " run later to capture late-loaded scripts

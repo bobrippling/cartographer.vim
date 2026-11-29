@@ -13,6 +13,40 @@ Welcome to my world. Cartographer tracks commands and mappings these plugins
 install and can tell you which are unused, along with any entire scripts that
 are unused.
 
+HOW IT WORKS                                    *cartographer-how-it-works*
+
+Cartographer never replaces or wraps your commands, mappings or
+abbreviations. Instead it observes Neovim's |CmdAtom| autocmd event, which
+fires after each real, interactive user action, and matches what it sees
+against the live command/keymap tables to attribute usage back to the
+script that defined it.
+
+This has two consequences:
+
+- Cartographer requires a Neovim build that supports the |CmdAtom| autocmd
+  event. This is an experimental feature not present in stock/stable Neovim
+  at the time of writing; Cartographer will refuse to load without it, with
+  no fallback to any other tracking mechanism.
+- Only interactive use is tracked: typing a command or mapping, or running
+  a macro, counts; invoking the same command programmatically (|:execute|,
+  |:normal|, from another autocmd, ...) does not.
+
+ABBREVIATIONS                                   *cartographer-abbrev*
+
+Insert-mode abbreviations (|:iabbrev|) are tracked via a heuristic: Neovim's
+abbreviation engine expands a trigger word by backspacing over it and typing
+the replacement, and this raw keystroke sequence is visible to |CmdAtom|, so
+a known `{lhs} -> {rhs}` abbreviation is detected by matching that exact
+`{lhs}<BS>...<BS>{rhs}` pattern.
+
+Command-line abbreviations (|:cabbrev|) are NOT tracked: by the time
+|CmdAtom| observes a typed Ex command line, it has already been expanded by
+the command-line abbreviation engine, with no trace of the original trigger
+left to detect - typing `:teh<CR>` with `:cabbrev teh the` defined produces
+an event byte-for-byte identical to typing `:the<CR>` directly. This is a
+limitation of the information `CmdAtom` exposes, not something Cartographer
+chooses not to do.
+
 COMMANDS                                        *cartographer-commands*
 
                                                 *:CartographerLog*

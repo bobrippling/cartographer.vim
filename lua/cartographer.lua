@@ -14,22 +14,8 @@ DIR_LOG = nil
 
 ---@class ScriptTypeEntries
 ---@field command { [string]: Timestamps } Keyed by command name
----@field mapping { [string]: Timestamps } Keyed by mapping lhs
+---@field mapping { [string]: Timestamps } Keyed by mapping lhs (key-notation)
 ---@field abbrev  { [string]: Timestamps }? Keyed by abbreviation lhs
-
----@class CartographerCmd : vim.api.keyset.command_info
----@field nargs  string|number|nil  Normalised: numeric `"0"`/`"1"` are converted to `number` by `preprocess_cmd`
----@field range  string|boolean|nil Normalised: `"."` becomes `true`; dropped when `count` is also present
----@field count  string|number|nil  Normalised: may be converted to `number` by `preprocess_cmd`
-
----@class HookedTypeEntries
----@field command { [string]: vim.api.keyset.command_info } Original command definitions, keyed by name
----@field mapping { [string]: vim.api.keyset.get_keymap }     Original mapping definitions, keyed by lhs
----@field abbrev  { [string]: vim.api.keyset.get_keymap }?    Original abbreviation definitions, keyed by lhs
-
----@class HookError
----@field if_exists boolean? Raise an error if already hooked
----@field invalid boolean? Raise an error if the mapping cannot be hooked
 
 ---@class UsageStat
 ---@field uses     integer
@@ -44,9 +30,12 @@ DIR_LOG = nil
 
 ---@alias HookType "command" | "mapping" | "abbrev"
 
+---@class KnownTypeEntries
+---@field command { [string]: true } Known command names
+---@field mapping { [string]: true } Known mapping lhs (key-notation)
+---@field abbrev  { [string]: true }? Known (insert-mode) abbrev lhs
+
 -- Forward declarations
----@type fun(str: string, values: table<string, any>): string, integer
-local replace_placeholders
 ---@type fun(sid: integer, default: boolean|nil): string?
 local scriptname
 ---@type fun(sid: integer, ty: HookType, entry: string)
@@ -55,8 +44,8 @@ local log_timestamp
 local log_entry
 ---@type fun(sid: integer, ty: HookType, desc: string): Timestamps
 local log_create
----@type fun(sid: integer, type: HookType, desc: string, orig: vim.api.keyset.get_keymap|vim.api.keyset.command_info)
-local log_hooked
+---@type fun(sid: integer, type: HookType, desc: string)
+local log_known
 ---@type fun(tbl: table, filename: string): boolean
 local save_table
 ---@type fun(filename: string): table?
@@ -65,33 +54,12 @@ local load_table
 local fname_to_sid
 ---@type fun(msg: string)
 local emit_err
----@type fun(x: any): boolean
-local nil_or_zero
----@type fun(mode: string): boolean
-local can_remap_mode
----@type fun(cmd: vim.api.keyset.command_info, err: HookError|boolean)
-local hook_cmd
----@type fun(mapping: vim.api.keyset.get_keymap, err: HookError, ty: HookType)
-local hook_keymap
----@type fun(map: vim.api.keyset.get_keymap|vim.api.keyset.command_info): boolean
-local already_hooked
----@type fun(cmd: vim.api.keyset.command_info): CartographerCmd
-local preprocess_cmd
----@type fun(mapping: vim.api.keyset.get_keymap): string
-local make_plug_mapping_lhs
----@type fun(cmd_obj: vim.api.keyset.command_info, err: HookError|boolean)
-local unhook_cmd
----@type fun(mapping_obj: vim.api.keyset.get_keymap, err: HookError, ty: HookType)
-local unhook_keymap
----@type     fun(name: string, hook_type: "command",          cb: fun(orig: vim.api.keyset.command_info))
----@overload fun(name: string, hook_type: "mapping"|"abbrev", cb: fun(orig: vim.api.keyset.get_keymap))
-local unhook
+---@type fun(ty: HookType, key: string): boolean
+local is_excluded
 ---@type fun()
-local hook_all
----@type fun() -- TODO: not yet implemented
-local unhook_keymaps
----@type fun() -- TODO: not yet implemented
-local unhook_cmds
+local rebuild_lookups
+---@type fun(ev: table)
+local handle_atom
 ---@type fun(tbl: { [integer|string]: ScriptTypeEntries }, has_sid: boolean)
 local show_entries
 ---@type fun(fname: string, vimruntime: string?): boolean
@@ -118,504 +86,54 @@ local scriptlog = {} --[[
 	}
 ]]
 
----@type { [integer]: HookedTypeEntries }
-local hooked = {} --[[
-	{
-		[sid] = {
-			command = { [name] = <orig> },
-			mapping = { [lhs] = <orig> },
-		}
-	}
-]]
+---@type { [integer]: KnownTypeEntries }
+-- Everything currently known to be trackable, grouped by script-id.
+local known = {}
 
----@type string[]
-local unhookable_cmds = {}
+---@type { [HookType]: { [string]: true } }
+-- User opt-outs via `:CartographerUnhook <type> <name>`.
+local excluded = { command = {}, mapping = {}, abbrev = {} }
+
+---@type { [HookType]: boolean }
+-- Set by `:CartographerUnhook` with no args; cleared by `:CartographerHook` with no args.
+local disabled = { command = false, mapping = false, abbrev = false }
+
+---@type { [string]: true }
+-- Cartographer's own commands: never tracked, so they don't show up in their own report.
+local OWN_COMMANDS = {
+	CartographerLog = true,
+	CartographerHook = true,
+	CartographerUnhook = true,
+	CartographerDontSave = true,
+	CartographerRejects = true,
+}
+
+---@type boolean
+local autocmd_installed = false
+
+---@type { [string]: integer }     -- command name -> sid
+local cmd_lookup = {}
+---@type { [string]: integer }     -- mapping lhs (key-notation) -> sid
+local mapping_lookup = {}
+---@type { [string]: { sid: integer, rhs: string? } } -- abbrev lhs -> { sid, rhs }
+local abbrev_lookup = {}
+
 ---@type { [string]: ScriptTypeEntries }
 local scripts_gone = {} -- { [fname] = <types> }
 ---@type boolean
 local drop_scripts_gone = false
 
----@return nil
-local function hook_keymaps()
-	local keymap = vim.api.nvim_get_keymap('')
-	for _, mapping in pairs(keymap) do
-		hook_keymap(mapping, {}, "mapping")
-	end
-
-	local abbrmap = vim.api.nvim_get_keymap('!a')
-	for _, abbr in pairs(abbrmap) do
-		hook_keymap(abbr, {}, "abbrev")
-	end
-end
-
----@param map vim.api.keyset.get_keymap|vim.api.keyset.command_info
+---@param ty  HookType
+---@param key string Command name or mapping/abbrev lhs
 ---@return boolean
-function already_hooked(map)
-	return map.desc and map.desc:match("^cartographer: ")
+function is_excluded(ty, key)
+	return excluded[ty][key] == true
 end
 
----@param mapping vim.api.keyset.get_keymap
----@return string
-function make_plug_mapping_lhs(mapping)
-	return "<Plug>(cart_" .. mapping.lhs .. ")"
-end
-
----@param mapping vim.api.keyset.get_keymap
----@param err HookError
----@param ty HookType
----@return nil
-function hook_keymap(mapping, err, ty)
-	if already_hooked(mapping) then
-		if err.if_exists then
-			error(("%s %s already hooked"):format(ty, mapping.lhs))
-		end
-		return
-	end
-
-	local remap = nil_or_zero(mapping.noremap)
-	local is_plug = mapping.lhs:match("^<Plug>")
-
-	if mapping.rhs == nil
-		or not can_remap_mode(mapping.mode)
-		or is_plug
-	then
-		if err.invalid then
-			error(("can't hook mapping %s"):format(mapping.lhs))
-		end
-		return
-	end
-
-	local scriptpath = scriptname(mapping.sid, true)
-
-	log_hooked(mapping.sid, ty, mapping.lhs, mapping)
-
-	local rhs_desc = mapping.rhs
-	local plug_mapping
-	if not nil_or_zero(mapping.silent) then
-		plug_mapping = make_plug_mapping_lhs(mapping)
-		rhs_desc = plug_mapping .. " (then on to " .. rhs_desc .. ")"
-		remap = false
-
-		vim.api.nvim_set_keymap(
-			mapping.mode,
-			plug_mapping,
-			mapping.rhs,
-			{
-				silent = true,
-				noremap = not remap,
-				expr = not nil_or_zero(mapping.expr),
-				nowait = not nil_or_zero(mapping.nowait),
-				script = not nil_or_zero(mapping.script),
-			}
-		)
-	end
-
-	vim.api.nvim_set_keymap(
-		mapping.mode,
-		mapping.lhs,
-		"", --mapping.rhs, -- ignored
-		{
-			noremap = mapping.noremap == 1 or nil,
-			nowait = not nil_or_zero(mapping.nowait),
-			script = not nil_or_zero(mapping.script),
-			silent = not nil_or_zero(mapping.silent),
-			--abbr = mapping.abbr,
-			-- ^ no key here, implied via `mapping.mode` (!a, ia, ca), from what's passed in (e.g. from nvim_get_keymap(<type>, ...))
-			-- abbrev mappings aren't shown with a description, despite setting it here, oddly
-			--buffer = mapping.buffer, TODO
-
-			expr = true, -- this allows us to return a string from `callback`
-
-			-- we need to replace keycodes if:
-			-- - we're using `<Plug>` to perform a `<silent>` map, so we need the `<Plug>` expanding
-			-- - we're wrapping an expr mapping, which might give back "<Left>" instead of "\<Left>"
-			--   > nmap <expr> R "<Left>" behaves as a left-key
-			-- - we're a non-<Plug>, non-<expr> mapping - still replace
-			replace_keycodes = false,
-
-			desc =
-				"cartographer: " .. mapping.lhs .. " -> " .. rhs_desc ..
-				" (" .. "Last set from " .. scriptpath .. " line " .. mapping.lnum .. ")",
-
-			callback = function()
-				log_timestamp(mapping.sid, ty, mapping.lhs)
-
-				local out
-				if plug_mapping then
-					out = plug_mapping
-				elseif not nil_or_zero(mapping.expr) then
-					-- FIXME: what if the original was a lua func/callback? use `mapping.callback` ?
-					out = vim.fn.eval(mapping.rhs)
-				else
-					out = mapping.rhs
-				end
-
-				-- replace termcodes, unless we see a termcode already
-				-- (e.g. "\<Left>" is "\x80kl")
-				--
-				-- this prevents us from replacing termcodes in a string
-				-- which already has them replaced, which breaks for the
-				-- command line (see the test)
-				if not out:match("\x80") then
-					out = vim.api.nvim_replace_termcodes(
-						out,
-						true, -- from_part
-						false, -- do_lt <lt>
-						true -- special (<CR>, etc)
-					)
-				end
-
-				return out
-			end,
-		}
-	)
-end
-
----@param mode string
+---@param lhs string
 ---@return boolean
-function can_remap_mode(mode)
-	return mode:gsub("%s+", ""):len() > 0
-end
-
----@param d table<string, any>
----@param key string
----@return nil
-local function ensure_int(d, key)
-	local n = type(d[key]) == "string" and d[key]:match("^(%d+)$")
-
-	if n then
-		d[key] = tonumber(n)
-	end
-end
-
----@return nil
-local function hook_cmds()
-	local cmds = vim.api.nvim_get_commands {}
-
-	for _, cmd in pairs(cmds) do
-		local ok, e = pcall(hook_cmd, cmd, false)
-		if not ok then
-			table.insert(unhookable_cmds, e.msg)
-		end
-	end
-end
-
----@param in_cmd vim.api.keyset.command_info
----@return CartographerCmd
-function preprocess_cmd(in_cmd)
-	---@type CartographerCmd
-	local cmd = in_cmd --[[@as CartographerCmd]] -- narrow / convert to our type
-
-	if cmd.nargs:match("^[01]$") ~= nil then
-		cmd.nargs = tonumber(cmd.nargs)
-	end
-
-	-- convert in to out
-	if cmd.range == "." then
-		cmd.range = true
-	end
-
-	-- if there is count and range (from nvim:api/command.c),
-	-- then we use count (EX_COUNT | EX_RANGE) as opposed
-	-- to range (EX_RANGE)
-	if cmd.range and cmd.count then
-		cmd.range = nil
-	end
-
-	ensure_int(cmd, "range")
-	ensure_int(cmd, "count")
-
-	if cmd.complete ~= nil then
-		if cmd.nargs == nil then
-			cmd.nargs = '*'
-		end
-		if cmd.complete:match("^custom") then
-			cmd.complete = cmd.complete .. "," .. cmd.complete_arg
-		end
-	end
-
-	return cmd
-end
-
----@param cmd vim.api.keyset.command_info
----@param err HookError|boolean
----@return nil
-function hook_cmd(cmd, err)
-	if already_hooked(cmd) then
-		if err.if_exists then
-			error(("command %s already hooked"):format(cmd.name))
-		end
-		return
-	end
-
-	local script_var = cmd.definition:match("s:[A-Za-z0-9_]*[^A-Za-z0-9_(]")
-	if script_var then
-		error({
-			what = "script_var",
-			msg =
-				("can't hook %s: contains a reference to a script-variable (%q)"):format(
-					cmd.name,
-					script_var:sub(0, script_var:len() - 1)
-				)
-		})
-	end
-
-	if cmd.callback then
-		-- as of neovim 612b2e78508757be5b7a3ef0e9bf1ed0f0b27cd2, this works
-
-	elseif cmd.definition == "" then
-		error({
-			what = "empty command def / lua callback",
-			msg = ("can't hook %s: command is empty or a lua callback%s"):format(cmd.name, cmd.complete and cmd.complete or "")
-		})
-
-	elseif type(cmd.complete) == "function" or cmd.complete == "<Lua function>"  then
-		-- a heuristic to detect commands which might have a lua callback, but have
-		-- set their description (which ends up in .definition)
-		error({
-			what = "probably a lua callback",
-			msg = ("can't hook %s: completion is lua, so definition probably is too"):format(cmd.name)
-		})
-	end
-
-	-- TODO: handle cmd.buffer
-
-	cmd = preprocess_cmd(cmd)
-
-	log_hooked(cmd.script_id, "command", cmd.name, cmd)
-
-	-- save the definition here so we don't pick up the changed one ('cartographer: ...`)
-	local cmddef = cmd.definition
-	local callback = cmd.callback
-
-	vim.api.nvim_create_user_command(
-		cmd.name,
-		function(details)
-			log_timestamp(cmd.script_id, "command", cmd.name)
-
-			-- tack trailing space onto the final arg, to not break
-			-- plugins like `:Tabular / `
-			local trailing_space = details.args:match("%s+$")
-			if trailing_space then
-				details.fargs[#details.fargs] = details.fargs[#details.fargs] .. trailing_space
-			end
-
-			local ok, e = pcall(function()
-				if callback then
-					return callback(details)
-				else
-					-- deal with q- and f-<...>
-					local generated_cmd =
-						replace_placeholders(
-							cmddef,
-							{
-								args = details.fargs, -- table
-								--args = details.args, -- string
-								bang = details.bang and "!" or "",
-								count = details.count, -- allow -1
-								line1 = details.line1,
-								line2 = details.line2,
-								range = details.range,
-								reg = details.reg,
-								register = details.reg,
-								mods = details.mods, -- smods: {}, mods: string
-								lt = "<", -- <lt> -> literal
-							}
-						)
-						:gsub(
-							"%f[%a]s:",
-							function()
-								return ("<SNR>%d_"):format(cmd.script_id)
-							end
-						)
-
-					vim.cmd(generated_cmd)
-				end
-			end)
-
-			if not ok then
-				e = e:gsub(".*nvim_exec2%(%), line %d+: *Vim[^:]*:", "")
-
-				-- error() will wrap our string with a backtrace, etc
-				-- to avoid this, we can provide an object with a tostring()
-				-- so that'll be used instead of the default error one
-				local e_unwrapper = setmetatable({}, {
-					__tostring = function()
-						return e
-					end,
-				})
-
-				error(e_unwrapper)
-			end
-		end,
-		{
-			force = true,
-
-			-- true/1 and false/0 are interchangeable here
-			addr = cmd.addr,
-			bang = cmd.bang,
-			bar = cmd.bar,
-			complete = cmd.complete,
-			--complete_arg = cmd.complete_arg, -- bundled as part of cmd.complete
-			count = cmd.count,
-			keepscript = cmd.keepscript,
-			nargs = cmd.nargs,
-			--preview = cmd.preview, -- we only get a boolean, not the preview function (lua or vimscript)
-			range = cmd.range,
-			register = cmd.register,
-
-			desc =
-				"cartographer: " .. cmd.name .. " -> " .. cmd.definition ..
-				" (" .. "Last set from " .. scriptname(cmd.script_id, true) .. ")",
-
-		}
-	)
-end
-
----@param name string
----@param hook_type "command"
----@param cb fun(orig: vim.api.keyset.command_info)
----@return nil
----@overload fun(name: string, hook_type: "mapping"|"abbrev", cb: fun(orig: vim.api.keyset.get_keymap))
-function unhook(name, hook_type, cb)
-	-- restore original command/mapping, don't delete
-	local orig
-	local sid
-
-	for sid_, hooked_types in pairs(hooked) do
-		for name_, orig_ in pairs(hooked_types[hook_type] or {}) do
-			if name_ == name then
-				orig = orig_
-				sid = sid_
-				goto found
-			end
-		end
-	end
-	::found::
-
-	if orig == nil then
-		error(("no %s-hook found for \"%s\""):format(hook_type, name))
-	end
-
-	cb(orig)
-
-	hooked[sid][hook_type][name] = nil
-end
-
----@param cmd_obj vim.api.keyset.command_info
----@return nil
-function unhook_cmd(cmd_obj)
-	unhook(cmd_obj.name, "command", function(orig)
-		--preprocess_cmd(orig) -- TODO: only do this once? necessary at all? think so
-
-		vim.api.nvim_create_user_command(
-			orig.name,
-			orig.definition,
-			{
-				force = true,
-
-				addr = orig.addr,
-				bang = orig.bang,
-				bar = orig.bar,
-				complete = orig.complete,
-				--complete_arg = orig.complete_arg, -- bundled as part of orig.complete
-				count = orig.count,
-				keepscript = orig.keepscript, -- true, -- don't refer back to here for `:verbose <command>`
-				nargs = orig.nargs,
-				--preview = orig.preview, -- we only get a boolean, not the preview function (lua or vimscript)
-				range = orig.range,
-				register = orig.register,
-
-				desc = nil,
-			}
-		)
-	end)
-end
-
----@param mapping_obj vim.api.keyset.get_keymap
----@param ty "abbrev"|"mapping"
----@return nil
-function unhook_keymap(mapping_obj, ty)
-	unhook(mapping_obj.lhs, ty, function(orig)
-		---@cast orig vim.api.keyset.get_keymap -- can't overload based on non-literals
-		-- delete the <Plug> keymap we installed (if we did)
-		if not nil_or_zero(orig.silent) then
-			local plug_mapping = make_plug_mapping_lhs(orig)
-			vim.api.nvim_del_keymap(orig.mode, plug_mapping)
-		end
-
-		local scriptpath = scriptname(orig.sid, true)
-
-		-- restore original mapping
-		vim.api.nvim_set_keymap(
-			orig.mode,
-			orig.lhs,
-			orig.rhs,
-			{
-				noremap = orig.noremap == 1 or nil,
-				nowait = not nil_or_zero(orig.nowait),
-				script = not nil_or_zero(orig.script),
-				silent = not nil_or_zero(orig.silent),
-				--abbr = orig.abbr, -- implied by `orig.mode`
-				--buffer = orig.buffer, TODO
-				expr = orig.expr == 1 or nil,
-				--replace_keycodes = true, -- this requires `expr`
-
-				desc =
-					"cartographer unhooked mapping: " .. orig.lhs .. " -> " .. orig.rhs ..
-					" (" .. "Orig set from " .. scriptpath .. " line " .. orig.lnum .. ")",
-			}
-		)
-	end)
-end
-
----@param str string    The command string containing placeholders
----@param values table<string, any> Map of placeholder names to their values
----@return string       The string with all placeholders substituted
----@return integer      Number of substitutions made (from `string.gsub`)
-function replace_placeholders(str, values)
-	return str:gsub("<(.-)>", function(key)
-		local prefix, name = key:match("^(.-)%-(.+)$")
-		if not prefix then
-			-- no f- or q-
-			name = key
-		end
-
-		local value = values[name]
-		if value == nil then
-			return "<" .. key .. ">"
-		end
-
-		if prefix == "f" then
-			if type(value) == "table" then
-				local quoted = {}
-				for _, v in ipairs(value) do
-					table.insert(quoted, string.format("%q", v))
-				end
-				return table.concat(quoted, ", ")
-			else
-				return string.format("%q", tostring(value))
-			end
-		elseif prefix == "q" then
-			return string.format("%q", type(value) == "table" and table.concat(value, " ") or tostring(value))
-		else
-			if type(value) == "table" then
-				return table.concat(value, " ")
-			else
-				return tostring(value)
-			end
-		end
-	end)
-end
-
----@param sid integer   Script ID (from `getscriptinfo`)
----@param default boolean|nil When `true`, return `"<builtin?>"` for unknown SIDs instead of `nil`
----@return string?      Script path, or `nil` / `"<builtin?>"` for unresolvable SIDs
-function scriptname(sid, default)
-	if sid > 0 then
-		return vim.fn.getscriptinfo { sid = sid }[1].name
-	end
-	return default and "<builtin?>" or nil
+local function is_plug_mapping(lhs)
+	return lhs:match("^<Plug>") ~= nil
 end
 
 ---@param map { [integer]: any }
@@ -638,17 +156,16 @@ end
 
 ---@param sid  integer
 ---@param type HookType
----@param desc string  Command name or mapping lhs
----@param orig vim.api.keyset.get_keymap|vim.api.keyset.command_info
+---@param desc string Command name or mapping/abbrev lhs
 ---@return nil
-function log_hooked(sid, type, desc, orig)
-	local entry = log_entry(hooked, sid, type)
-	entry[desc] = orig
+function log_known(sid, type, desc)
+	local entry = log_entry(known, sid, type)
+	entry[desc] = true
 end
 
 ---@param sid  integer
 ---@param ty   HookType
----@param desc string  Command name or mapping lhs
+---@param desc string Command name or mapping lhs
 ---@return Timestamps
 function log_create(sid, ty, desc)
 	local entry = log_entry(scriptlog, sid, ty)
@@ -662,7 +179,7 @@ end
 
 ---@param sid   integer
 ---@param ty    HookType
----@param entry string  Command name or mapping lhs
+---@param entry string Command name or mapping/abbrev lhs
 ---@return nil
 function log_timestamp(sid, ty, entry)
 	local ent = log_create(sid, ty, entry)
@@ -674,6 +191,16 @@ function log_timestamp(sid, ty, entry)
 	ent.latest = now
 	ent.uses = ent.uses + 1
 	ent.uses_this_session = (ent.uses_this_session or 0) + 1
+end
+
+---@param sid integer   Script ID (from `getscriptinfo`)
+---@param default boolean|nil When `true`, return `"<builtin?>"` for unknown SIDs instead of `nil`
+---@return string?      Script path, or `nil` / `"<builtin?>"` for unresolvable SIDs
+function scriptname(sid, default)
+	if sid > 0 then
+		return vim.fn.getscriptinfo { sid = sid }[1].name
+	end
+	return default and "<builtin?>" or nil
 end
 
 ---@param tbl      table
@@ -728,16 +255,15 @@ function emit_err(msg) -- can't handle single quotes
 	vim.cmd.echohl("None")
 end
 
----@param x any
+---@param fname      string
+---@param vimruntime string? Defaults to `vim.env.VIMRUNTIME`
 ---@return boolean
-function nil_or_zero(x)
-	return x == nil or x == 0
-end
+function is_runtime_script(fname, vimruntime)
+	if vimruntime == nil then
+		vimruntime = vim.env.VIMRUNTIME
+	end
 
----@return nil
-function hook_all()
-	hook_cmds()
-	hook_keymaps()
+	return fname:sub(1, #vimruntime) == vimruntime
 end
 
 ---@param tbl      { [integer|string]: ScriptTypeEntries }
@@ -773,19 +299,285 @@ function show_entries(tbl, has_sid)
 	end
 end
 
----@param fname      string
----@param vimruntime string? Defaults to `vim.env.VIMRUNTIME`
----@return boolean
-function is_runtime_script(fname, vimruntime)
-	if vimruntime == nil then
-		vimruntime = vim.env.VIMRUNTIME
+---@return nil
+local function register_commands()
+	for name, cmd in pairs(vim.api.nvim_get_commands {}) do
+		if not OWN_COMMANDS[name] and not is_excluded("command", name) then
+			log_known(cmd.script_id, "command", name)
+			cmd_lookup[name] = cmd.script_id
+		end
 	end
 
-	return fname:sub(1, #vimruntime) == vimruntime
+	for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+		if vim.api.nvim_buf_is_loaded(buf) then
+			for name, cmd in pairs(vim.api.nvim_buf_get_commands(buf, {})) do
+				if not OWN_COMMANDS[name] and not is_excluded("command", name) then
+					log_known(cmd.script_id, "command", name)
+				end
+			end
+		end
+	end
+end
+
+---@return nil
+local function register_mappings()
+	for _, m in pairs(vim.api.nvim_get_keymap('')) do
+		if not is_plug_mapping(m.lhs) and not is_excluded("mapping", m.lhs) then
+			log_known(m.sid, "mapping", m.lhs)
+			mapping_lookup[m.lhs] = m.sid
+		end
+	end
+
+	for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+		if vim.api.nvim_buf_is_loaded(buf) then
+			for _, m in pairs(vim.api.nvim_buf_get_keymap(buf, '')) do
+				if not is_plug_mapping(m.lhs) and not is_excluded("mapping", m.lhs) then
+					log_known(m.sid, "mapping", m.lhs)
+				end
+			end
+		end
+	end
+end
+
+---@return nil
+local function register_abbrevs()
+	for _, a in pairs(vim.api.nvim_get_keymap('ia')) do
+		if not is_excluded("abbrev", a.lhs) then
+			log_known(a.sid, "abbrev", a.lhs)
+			abbrev_lookup[a.lhs] = { sid = a.sid, rhs = a.rhs }
+		end
+	end
+
+	for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+		if vim.api.nvim_buf_is_loaded(buf) then
+			for _, a in pairs(vim.api.nvim_buf_get_keymap(buf, 'ia')) do
+				if not is_excluded("abbrev", a.lhs) then
+					log_known(a.sid, "abbrev", a.lhs)
+				end
+			end
+		end
+	end
+end
+
+---@return nil
+function rebuild_lookups()
+	known = {}
+	cmd_lookup = {}
+	mapping_lookup = {}
+	abbrev_lookup = {}
+
+	register_commands()
+	register_mappings()
+	register_abbrevs()
+end
+
+---@param lhs string Known abbrev lhs
+---@param rhs string? Known abbrev rhs
+---@param text string Raw insert-session text (`CmdAtom` `data.text`)
+---@return boolean
+local function match_abbrev(text, lhs, rhs)
+	if rhs == nil or rhs == "" then
+		return false -- <expr> abbrev, or otherwise no static rhs to match against
+	end
+	local backspaces = ("\b"):rep(vim.fn.strchars(lhs))
+	local needle = lhs .. backspaces .. rhs
+	return text:find(needle, 1, true) ~= nil
+end
+
+---@param text string?  Ex cmdline text (`CmdAtom` `data.text`)
+---@return nil
+local function handle_excmd(text)
+	if disabled.command then
+		return
+	end
+
+	-- `nvim_parse_cmd` always resolves the command name against the
+	-- current buffer's buffer-local commands (+globals).
+	--
+	-- `CmdAtom` is deferred (`vim.schedule`),
+	-- but nothing runs between the action and the deferred callback to change the current buffer,
+	-- so "current buffer" and the buffer the atom happened in should match
+	while text ~= nil and text ~= "" do
+		local ok, parsed = pcall(vim.api.nvim_parse_cmd, text, {})
+		if not ok or type(parsed) ~= "table" then
+			return
+		end
+
+		local name = parsed.cmd
+		if name ~= nil and name ~= "" and not OWN_COMMANDS[name] and not is_excluded("command", name) then
+			local ok_buf, buf_cmd = pcall(vim.api.nvim_buf_get_commands, 0, {})
+			if ok_buf and buf_cmd[name] then
+				log_timestamp(buf_cmd[name].script_id, "command", name)
+			else
+				local sid = cmd_lookup[name]
+				if sid then
+					log_timestamp(sid, "command", name)
+				end
+			end
+		end
+
+		text = parsed.nextcmd
+	end
+end
+
+---@param text string?  Insert-session text (`CmdAtom` `data.text`)
+---@param bufnr integer?
+---@return nil
+local function handle_insert(text, bufnr)
+	if disabled.abbrev or text == nil or text == "" then
+		return
+	end
+
+	for lhs, ent in pairs(abbrev_lookup) do
+		if not is_excluded("abbrev", lhs) and match_abbrev(text, lhs, ent.rhs) then
+			log_timestamp(ent.sid, "abbrev", lhs)
+		end
+	end
+
+	if bufnr then
+		local ok, buf_abbrevs = pcall(vim.api.nvim_buf_get_keymap, bufnr, "ia")
+		if ok then
+			for _, a in pairs(buf_abbrevs) do
+				if not is_excluded("abbrev", a.lhs) and match_abbrev(text, a.lhs, a.rhs) then
+					log_timestamp(a.sid, "abbrev", a.lhs)
+				end
+			end
+		end
+	end
+end
+
+---@param atom table `vim.event.cmdatom.data`, or one of its `atoms` subatoms
+---@param bufnr integer?
+---@return nil
+local function walk_atom(atom, bufnr)
+	if atom.type == "excmd" then
+		handle_excmd(atom.text)
+	elseif atom.type == "insert" then
+		handle_insert(atom.text, bufnr)
+	end
+
+	if atom.atoms then
+		for _, sub in ipairs(atom.atoms) do
+			walk_atom(sub, bufnr)
+		end
+	end
+end
+
+---@param data table `vim.event.cmdatom.data`, top-level only (not a subatom)
+---@param bufnr integer?
+---@return nil
+local function handle_mapping_lhs(data, bufnr)
+	if disabled.mapping then
+		return
+	end
+
+	local lhs = data.lhs
+	if lhs == nil or lhs == "" then
+		return
+	end
+
+	local notation = vim.fn.keytrans(lhs)
+	if is_plug_mapping(notation) or is_excluded("mapping", notation) then
+		return
+	end
+
+	local sid = mapping_lookup[notation]
+	if sid then
+		log_timestamp(sid, "mapping", notation)
+	end
+
+	if bufnr then
+		local ok, buf_maps = pcall(vim.api.nvim_buf_get_keymap, bufnr, '')
+		if ok then
+			for _, m in pairs(buf_maps) do
+				if m.lhs == notation and not is_excluded("mapping", notation) then
+					log_timestamp(m.sid, "mapping", notation)
+				end
+			end
+		end
+	end
+end
+
+---@param ev table Autocmd-event table for `CmdAtom`
+---@return nil
+function handle_atom(ev)
+	local ok, err = pcall(function()
+		walk_atom(ev.data, ev.buf)
+		handle_mapping_lhs(ev.data, ev.buf)
+	end)
+
+	if not ok and vim.o.verbose >= 1 then
+		print(("Cartographer: error handling CmdAtom: %s"):format(err))
+	end
+end
+
+---@return nil
+local function ensure_autocmd()
+	if autocmd_installed then
+		return
+	end
+	autocmd_installed = true
+
+	vim.api.nvim_create_autocmd("CmdAtom", {
+		group = vim.api.nvim_create_augroup("CartographerAtoms", { clear = true }),
+		callback = handle_atom,
+		desc = "cartographer: observe command/mapping/abbrev usage",
+	})
+end
+
+---@return nil
+local function hook_all()
+	ensure_autocmd()
+	rebuild_lookups()
+end
+
+---@param name  string Command name
+---@return integer? sid
+local function find_command(name)
+	local cmd = vim.api.nvim_get_commands({})[name]
+	if cmd then
+		return cmd.script_id
+	end
+	for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+		if vim.api.nvim_buf_is_loaded(buf) then
+			local buf_cmd = vim.api.nvim_buf_get_commands(buf, {})[name]
+			if buf_cmd then
+				return buf_cmd.script_id
+			end
+		end
+	end
+end
+
+---@param mode "mapping"|"abbrev"
+---@param name string lhs
+---@return integer? sid
+local function find_keymap(mode, name)
+	local nmode = mode == "abbrev" and "ia" or ""
+	for _, m in pairs(vim.api.nvim_get_keymap(nmode)) do
+		if m.lhs == name then
+			return m.sid
+		end
+	end
+	for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+		if vim.api.nvim_buf_is_loaded(buf) then
+			for _, m in pairs(vim.api.nvim_buf_get_keymap(buf, nmode)) do
+				if m.lhs == name then
+					return m.sid
+				end
+			end
+		end
+	end
 end
 
 ---@return nil
 function M.install()
+	if vim.fn.exists("##CmdAtom") ~= 1 then
+		error(
+			"Cartographer: this Neovim build does not support the `CmdAtom` autocmd event (:h CmdAtom); "
+			.. "Cartographer requires it and has no fallback."
+		)
+	end
+
 	hook_all()
 
 	local log_with_scriptnames = load_table(FNAME_LOG) or {}
@@ -909,7 +701,7 @@ function M.show_log(q_bang)
 	show_entries(scriptlog, true)
 
 	if q_bang:len() > 0 then
-		for sid, _ in pairs(hooked) do
+		for sid, _ in pairs(known) do
 			if not scriptlog[sid] then
 				local fname = scriptname(sid, false)
 
@@ -937,47 +729,62 @@ function M.hook(args, q_bang)
 		usage()
 	end
 
-	-- User must do this
-	--name = name:gsub("<", "<lt>")
-
 	if type == nil then
+		disabled.command = false
+		disabled.mapping = false
+		disabled.abbrev = false
 		hook_all()
 		return
 	end
 
-	local found = false
-
-	if type == "mapping" or type == "abbrev" then
-		local keymap = type == "mapping" and vim.api.nvim_get_keymap('') or vim.api.nvim_get_keymap('!a')
-
-		for _, mapping in pairs(keymap) do
-			if mapping.lhs == name then
-				hook_keymap(mapping, { if_exists = not bang, invalid = true }, type)
-				found = true
-			end
-		end
-	elseif type == "command" then
-		local cmds = vim.api.nvim_get_commands {}
-
-		for _, cmd in pairs(cmds) do
-			if cmd.name == name then
-				hook_cmd(cmd, not bang)
-				found = true
-			end
-		end
-	else
+	if type ~= "mapping" and type ~= "abbrev" and type ~= "command" then
 		usage()
 	end
 
-	if not found then
+	local was_excluded = is_excluded(type, name)
+	excluded[type][name] = nil
+
+	local sid
+	if type == "command" then
+		sid = find_command(name)
+	else
+		sid = find_keymap(type, name)
+	end
+
+	if sid == nil then
+		if was_excluded then
+			excluded[type][name] = true -- not found: restore the exclusion
+		end
 		error(("no %s found for \"%s\""):format(type, name))
+	end
+
+	local already_known = known[sid] and known[sid][type] and known[sid][type][name]
+	if already_known and not was_excluded then
+		if not bang then
+			error(("%s %s already hooked"):format(type, name))
+		end
+		return
+	end
+
+	log_known(sid, type, name)
+	if type == "command" then
+		cmd_lookup[name] = sid
+	elseif type == "mapping" then
+		mapping_lookup[name] = sid
+	else
+		local rhs
+		for _, a in pairs(vim.api.nvim_get_keymap("ia")) do
+			if a.lhs == name then
+				rhs = a.rhs
+			end
+		end
+		abbrev_lookup[name] = { sid = sid, rhs = rhs }
 	end
 end
 
 ---@param args    string[]  Either `{}` (unhook all) or `{ type, name }` (unhook one)
 ---@return nil
 function M.unhook(args)
-	-- TODO: merge this code with M.hook()
 	local function usage()
 		error("usage: unhook | unhook <type> <name>")
 	end
@@ -990,37 +797,38 @@ function M.unhook(args)
 	end
 
 	if type == nil then
-		unhook_keymaps() -- TODO
-		unhook_cmds() -- TODO
+		disabled.command = true
+		disabled.mapping = true
+		disabled.abbrev = true
 		return
 	end
 
-	local found = false
-
-	if type == "mapping" or type == "abbrev" then
-		local keymap = type == "mapping" and vim.api.nvim_get_keymap('') or vim.api.nvim_get_keymap('!a')
-
-		for _, mapping in pairs(keymap) do
-			if mapping.lhs == name then
-				unhook_keymap(mapping, type)
-				found = true
-			end
-		end
-	elseif type == "command" then
-		local cmds = vim.api.nvim_get_commands {}
-
-		for _, cmd in pairs(cmds) do
-			if cmd.name == name then
-				unhook_cmd(cmd)
-				found = true
-			end
-		end
-	else
+	if type ~= "mapping" and type ~= "abbrev" and type ~= "command" then
 		usage()
 	end
 
-	if not found then
+	local sid
+	if type == "command" then
+		sid = find_command(name)
+	else
+		sid = find_keymap(type, name)
+	end
+
+	if sid == nil then
 		error(("no %s found for \"%s\""):format(type, name))
+	end
+
+	excluded[type][name] = true
+
+	if known[sid] and known[sid][type] then
+		known[sid][type][name] = nil
+	end
+	if type == "command" then
+		cmd_lookup[name] = nil
+	elseif type == "mapping" then
+		mapping_lookup[name] = nil
+	else
+		abbrev_lookup[name] = nil
 	end
 end
 
@@ -1030,9 +838,6 @@ end
 function M.uses(type, name)
 	local uses = 0
 	local found = false
-
-	-- User must do this
-	--name = name:gsub("<[^>]*<", "<lt>")
 
 	for _, types in pairs(scriptlog) do
 		for ty, entries in pairs(types) do
@@ -1048,11 +853,11 @@ function M.uses(type, name)
 	end
 
 	if not found then
-		local is_hooked = false
-		for _, hooked_types in pairs(hooked) do
-			for name_, _ in pairs(hooked_types[type] or {}) do
+		local is_known = false
+		for _, known_types in pairs(known) do
+			for name_, _ in pairs(known_types[type] or {}) do
 				if name_ == name then
-					is_hooked = true
+					is_known = true
 					goto fin
 				end
 			end
@@ -1062,7 +867,7 @@ function M.uses(type, name)
 		error(("no %s uses for \"%s\" (%s)"):format(
 			type,
 			name,
-			is_hooked and "hooked but not used" or "not hooked"
+			is_known and "known but not used" or "not known"
 		))
 	end
 
@@ -1083,14 +888,14 @@ function M.usage_summary()
 		}}
 	]]
 
-	for sid, hooked_types in pairs(hooked) do
+	for sid, known_types in pairs(known) do
 		local fname = scriptname(sid, false)
 
 		if fname then
 			summary[fname] = {}
 
-			for ty, hook_entries in pairs(hooked_types) do
-				for entry, _ in pairs(hook_entries) do
+			for ty, entries in pairs(known_types) do
+				for entry, _ in pairs(entries) do
 					local stat = scriptlog[sid]
 						and scriptlog[sid][ty]
 						and scriptlog[sid][ty][entry]
@@ -1121,11 +926,6 @@ function M.usage_summary()
 	return summary
 end
 
----@return string[]
-function M.unhookable()
-	return unhookable_cmds
-end
-
 ---@param q_bang string `"!"` to toggle the "drop missing scripts on next save" flag
 ---@return nil
 function M.rejects(q_bang)
@@ -1142,5 +942,15 @@ function M.rejects(q_bang)
 		show_entries(scripts_gone, false)
 	end
 end
+
+-- Exposed only for `test/cartographer.vader`'s `Execute`-only unit tests,
+-- which can't exercise real `CmdAtom` events.
+M._test = {
+	match_abbrev = match_abbrev,
+	walk_atom = walk_atom,
+	handle_mapping_lhs = handle_mapping_lhs,
+	handle_atom = handle_atom,
+	scriptlog = function() return scriptlog end,
+}
 
 return M
