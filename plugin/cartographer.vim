@@ -26,13 +26,24 @@ if exists('g:plugs')
 endif
 
 function! CartographerHookComplete(arglead, cmdline, cursorpos)
-	if a:cmdline =~# '^\vCartographer(H%[ook]|U%[nhook])\s+command\s+'
+	let m = matchstr(a:cmdline, '^\vCartographer(H%[ook]|U%[nhook])\s+\zs\S+\ze\s+')
+
+	if m ==# 'command'
 		return filter(getcompletion(a:arglead, 'command'), { _, cmd -> cmd[0] =~# '[A-Z]' })
-	elseif a:cmdline =~# '^\vCartographer(H%[ook]|U%[nhook])\s+mapping\s+'
+	elseif m ==# 'mapping'
 		return getcompletion(a:arglead, 'mapping')
+	elseif m ==# 'abbrev'
+		" only insert-mode abbrevs: :cabbrev usage can't be tracked (see doc/cartographer.txt)
+		let l:abbrevs = ''
+		redir => l:abbrevs
+		silent! execute 'iabbrev'
+		redir END
+		let to_filter = map(split(abbrevs, "\n"), { _, t -> split(t, '\s\+')[1] })
+	else
+		let to_filter = ['command', 'mapping', 'abbrev']
 	endif
 
-	return filter(['command', 'mapping'], { _, x -> a:arglead ==# '' || x[0:len(a:arglead)-1] ==# a:arglead })
+	return filter(to_filter, { _, x -> a:arglead ==# '' || x[0:len(a:arglead)-1] ==# a:arglead })
 endfunction
 
 command! -bang -bar CartographerLog lua require('cartographer').show_log(<q-bang>)
