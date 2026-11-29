@@ -349,18 +349,18 @@ local function handle_insert(text, bufnr)
 		return
 	end
 
-	for _, a in pairs(vim.api.nvim_get_keymap("ia")) do
-		if match_abbrev(text, a.lhs, a.rhs) then
-			log_timestamp(a.sid, "abbrev", a.lhs)
+	for _, abbr in pairs(vim.api.nvim_get_keymap("ia")) do
+		if match_abbrev(text, abbr.lhs, abbr.rhs) then
+			log_timestamp(abbr.sid, "abbrev", abbr.lhs)
 		end
 	end
 
 	if bufnr then
 		local ok, buf_abbrevs = pcall(vim.api.nvim_buf_get_keymap, bufnr, "ia")
 		if ok then
-			for _, a in pairs(buf_abbrevs) do
-				if match_abbrev(text, a.lhs, a.rhs) then
-					log_timestamp(a.sid, "abbrev", a.lhs)
+			for _, abbr in pairs(buf_abbrevs) do
+				if match_abbrev(text, abbr.lhs, abbr.rhs) then
+					log_timestamp(abbr.sid, "abbrev", abbr.lhs)
 				end
 			end
 		end
