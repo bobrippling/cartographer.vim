@@ -90,9 +90,6 @@ local OWN_COMMANDS = {
 	CartographerRejects = true,
 }
 
----@type boolean
-local autocmd_installed = false
-
 ---@type { [string]: ScriptTypeEntries }
 local scripts_gone = {} -- { [fname] = <types> }
 ---@type boolean
@@ -434,11 +431,6 @@ end
 
 ---@return nil
 local function ensure_autocmd()
-	if autocmd_installed then
-		return
-	end
-	autocmd_installed = true
-
 	vim.api.nvim_create_autocmd("CmdAtom", {
 		group = vim.api.nvim_create_augroup("CartographerAtoms", { clear = true }),
 		callback = handle_atom,
