@@ -297,15 +297,20 @@ function scan_known()
 end
 
 ---@param lhs string Known abbrev lhs
----@param rhs string? Known abbrev rhs
+---@param rhs string? Known abbrev rhs (for an `<expr>` abbrev this is the expr code)
+---@param is_expr boolean? When `true`, don't match against the rhs (since we can't)
 ---@param text string Raw insert-session text (`CmdAtom` `data.text`)
 ---@return integer count Non-overlapping occurrences found
-local function count_abbrev_matches(text, lhs, rhs)
-	if rhs == nil or rhs == "" then
-		return 0 -- <expr> abbrev, or otherwise no static rhs to match against
-	end
+local function count_abbrev_matches(text, lhs, rhs, is_expr)
 	local backspaces = ("\b"):rep(vim.fn.strchars(lhs))
-	local needle = lhs .. backspaces .. rhs
+	local needle
+	if is_expr then
+		needle = lhs .. backspaces
+	elseif rhs == nil or rhs == "" then
+		return 0 -- no static rhs to match against
+	else
+		needle = lhs .. backspaces .. rhs
+	end
 
 	local count = 0
 	local pos = 1
@@ -361,7 +366,7 @@ local function handle_insert(text, bufnr)
 	end
 
 	for _, abbr in pairs(vim.api.nvim_get_keymap("ia")) do
-		for _ = 1, count_abbrev_matches(text, abbr.lhs, abbr.rhs) do
+		for _ = 1, count_abbrev_matches(text, abbr.lhs, abbr.rhs, abbr.expr == 1) do
 			log_timestamp(abbr.sid, "abbrev", abbr.lhs)
 		end
 	end
@@ -370,7 +375,7 @@ local function handle_insert(text, bufnr)
 		local ok, buf_abbrevs = pcall(vim.api.nvim_buf_get_keymap, bufnr, "ia")
 		if ok then
 			for _, abbr in pairs(buf_abbrevs) do
-				for _ = 1, count_abbrev_matches(text, abbr.lhs, abbr.rhs) do
+				for _ = 1, count_abbrev_matches(text, abbr.lhs, abbr.rhs, abbr.expr == 1) do
 					log_timestamp(abbr.sid, "abbrev", abbr.lhs)
 				end
 			end

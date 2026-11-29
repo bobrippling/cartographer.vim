@@ -28,8 +28,19 @@ Execute lua (count_abbrev_matches detects, and counts, the iabbrev backspace/ret
   assert(T.count_abbrev_matches("teh\b\b\bthe teh\b\b\bthe ", "teh", "the") == 2, "the same abbrev used twice in one insert session must count twice")
   assert(T.count_abbrev_matches("the", "teh", "the") == 0, "the final text alone (no backspace dance) shouldn't match")
   assert(T.count_abbrev_matches("tehx", "teh", "the") == 0, "no replacement text present")
-  assert(T.count_abbrev_matches("teh\b\b\bthe ", "teh", nil) == 0, "no static rhs (e.g. an <expr> abbrev) never matches")
+  assert(T.count_abbrev_matches("teh\b\b\bthe ", "teh", nil) == 0, "a non-expr abbrev with no static rhs never matches")
   assert(T.count_abbrev_matches("teh\b\b\bthe ", "teh", "") == 0, "empty rhs never matches")
+
+Given:
+  x
+Execute lua (count_abbrev_matches handles `<expr>` abbrevs: rhs is the expression source, not its result, so only the backspace-over-lhs part is checked):
+  local T = require("cartographer")._test
+  -- `rhs` here is what nvim_get_keymap() actually reports for `iabbrev <expr> helo 'hello'`:
+  -- the expression source "'hello'", not the "hello" it evaluates to.
+  assert(T.count_abbrev_matches("helo\b\b\b\bhello ", "helo", "'hello'", true) == 1, "matches on lhs+backspaces alone when is_expr")
+  assert(T.count_abbrev_matches("helo\b\b\b\bhello helo\b\b\b\bhello ", "helo", "'hello'", true) == 2, "counts repeats too")
+  assert(T.count_abbrev_matches("helox", "helo", "'hello'", true) == 0, "no backspace dance present")
+  assert(T.count_abbrev_matches("helo\b\b\b\bhello ", "helo", "'hello'", false) == 0, "without is_expr, the literal (wrong) rhs \"'hello'\" doesn't match")
 
 Given:
   x
@@ -110,6 +121,18 @@ Execute lua (the same iabbrev used twice in one insert session is counted twice,
   local once = lhs .. ("\b"):rep(#lhs) .. rhs .. " "
   C._test.handle_atom({ data = { type = "insert", text = once .. once } })
   assert(C.uses("abbrev", "testabbreve") == 2)
+
+Given:
+  x
+Execute lua (an <expr> iabbrev is detected too, end to end, not just via the matcher directly):
+  vim.cmd("iabbrev <expr> testabbrevf 'rhs'")
+  local C = require("cartographer")
+  C.clear()
+  -- what Neovim actually produces: the lhs, backspaced over, then whatever
+  -- the expression evaluated to (here "rhs", not the expression source "'rhs'")
+  local text = "testabbrevf" .. ("\b"):rep(#"testabbrevf") .. "rhs "
+  C._test.handle_atom({ data = { type = "insert", text = text } })
+  assert(C.uses("abbrev", "testabbrevf") == 1)
 
 Given:
   x
