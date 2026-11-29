@@ -33,17 +33,13 @@ M.check = function()
 	local script_summary = C.usage_summary()
 	local OLD = os.time() - 60 * 60 * 24 * 28
 
-	vim.health.start("General hooks")
+	vim.health.start("General")
 
 	local earliest, latest = stats(script_summary)
 	if earliest then
 		vim.health.info(("Oldest event %s, newest event %s"):format(earliest, latest))
 	else
 		vim.health.warn("No gathered statistics")
-	end
-
-	for _, ent in pairs(C.unhookable()) do
-		vim.health.warn(ent)
 	end
 
 	---@param entry UsageSummaryEntry
@@ -76,7 +72,7 @@ M.check = function()
 		local types = script_summary[fname]
 		---@type string[]
 		local used = {}
-		---@type table<HookType, string[]>
+		---@type table<TrackType, string[]>
 		local no_uses = {}
 		---@type string[]
 		local old_uses = {}

@@ -1,308 +1,166 @@
-Given (a <expr> mapping with a non-expanded termcode):
-  text
-Execute (set & hook the mapping):
-  nnoremap <expr> gs ":<C-U>s/x/s/<CR>"
-  "                    ^ no backslash
-  lua require("cartographer").clear()
-  CartographerDontSave
-  CartographerHook! mapping gs
-Do (trigger the map):
-  gs
-Then (assert map is used):
-  let uses = luaeval('require("cartographer").uses("mapping", "gs")')
-  Assert uses == 1
-Expect (changed text):
-  test
+# These tests exercise the pure-logic pieces of Cartographer's CmdAtom-based
+# usage detection (`lua/cartographer.lua`'s `M._test` table, exposed only for
+# this purpose) by feeding them hand-built, synthetic `CmdAtom` event tables.
+#
+# This is deliberate: no Vader `Do` block (replayed via `normal! @x`, see
+# vader.vim's `vader#window#replay`) and no single-process `Execute` block
+# (sourced synchronously) can make a *real* `CmdAtom` event fire - per
+# `:h CmdAtom`'s documented input table, neither `:normal` nor a script-fed
+# macro register counts as atom-generating input, and this was independently
+# confirmed empirically while planning this test file. Only a genuine
+# external RPC request (e.g. `nvim --server ... --remote-send`) against an
+# already-running, idle server reliably produces one - see
+# `test/integration.sh` for tests that drive the plugin that way, with real
+# keystrokes, end to end.
+#
+# These tests, by contrast, call the detection logic directly, so they don't
+# need real keystrokes at all.
 
-Given (a <expr> mapping with an expanded termcode):
-  text
-Execute (set & hook the mapping):
-  nnoremap <expr> gs ":\<C-U>s/x/s/<CR>"
-  "                    ^
-  lua require("cartographer").clear()
-  CartographerDontSave
-  CartographerHook! mapping gs
-Do (trigger the map):
-  gs
-Then (assert map is used):
-  let uses = luaeval('require("cartographer").uses("mapping", "gs")')
-  Assert uses == 1
-Expect (changed text):
-  test
+Before:
+  " never write to the real $XDG_STATE_HOME/cartographer.log while testing
+  silent! CartographerDontSave
 
-Given (a non-expr mapping with a termcode):
-  text
-Execute (set & hook the mapping):
-  nnoremap R <Left>
-  lua require("cartographer").clear()
-  CartographerDontSave
-  CartographerHook mapping R
-Do (trigger the map):
-  $Rihi
-Then (assert map is used):
-  let uses = luaeval('require("cartographer").uses("mapping", "R")')
-  Assert uses == 1
-Expect (changed text):
-  tehixt
+Given:
+  x
+Execute lua (count_abbrev_matches detects, and counts, the iabbrev backspace/retype keystroke pattern):
+  local T = require("cartographer")._test
+  assert(T.count_abbrev_matches("teh\b\b\bthe ", "teh", "the") == 1, "should match the lhs+backspaces+rhs pattern once")
+  assert(T.count_abbrev_matches("teh\b\b\bthe teh\b\b\bthe ", "teh", "the") == 2, "the same abbrev used twice in one insert session must count twice")
+  assert(T.count_abbrev_matches("the", "teh", "the") == 0, "the final text alone (no backspace dance) shouldn't match")
+  assert(T.count_abbrev_matches("tehx", "teh", "the") == 0, "no replacement text present")
+  assert(T.count_abbrev_matches("teh\b\b\bthe ", "teh", nil) == 0, "a non-expr abbrev with no static rhs never matches")
+  assert(T.count_abbrev_matches("teh\b\b\bthe ", "teh", "") == 0, "empty rhs never matches")
 
-Given (a mapping containing <lt>):
-  paragraph
-  entry
-  
-  hello
-Execute (set & hook the mapping):
-  nnoremap a< >ip
-  setl et ts=2 sw=0
-  lua require("cartographer").clear()
-  CartographerDontSave
-  CartographerHook! mapping a<lt>
-Do (trigger the map):
-  a<
-Then (assert map is used):
-  let uses = luaeval('require("cartographer").uses("mapping", "a<lt>")')
-  Assert uses == 1
-Expect (changed text):
-    paragraph
-    entry
-  
-  hello
+Given:
+  x
+Execute lua (count_abbrev_matches handles `<expr>` abbrevs: rhs is the expression source, not its result, so only the backspace-over-lhs part is checked):
+  local T = require("cartographer")._test
+  -- `rhs` here is what nvim_get_keymap() actually reports for `iabbrev <expr> helo 'hello'`:
+  -- the expression source "'hello'", not the "hello" it evaluates to.
+  assert(T.count_abbrev_matches("helo\b\b\b\bhello ", "helo", "'hello'", true) == 1, "matches on lhs+backspaces alone when is_expr")
+  assert(T.count_abbrev_matches("helo\b\b\b\bhello helo\b\b\b\bhello ", "helo", "'hello'", true) == 2, "counts repeats too")
+  assert(T.count_abbrev_matches("helox", "helo", "'hello'", true) == 0, "no backspace dance present")
+  assert(T.count_abbrev_matches("helo\b\b\b\bhello ", "helo", "'hello'", false) == 0, "without is_expr, the literal (wrong) rhs \"'hello'\" doesn't match")
 
-Given (an operator-pending mapping):
-  text
-  text2
-  text3
-Execute (set & hook the mapping):
-  onoremap il :<C-U>normal! v0o$<CR>
-  lua require("cartographer").clear()
-  CartographerDontSave
-  CartographerHook! mapping il
-  "set virtualedit= " shouldn't be active (-u NONE)
-Do (trigger the map):
-  jdil
-Then (assert map is used):
-  let uses = luaeval('require("cartographer").uses("mapping", "il")')
-  Assert uses == 1
-Expect (changed text):
-  text
-  text3
+Given:
+  x
+Execute lua (a directly-typed command is detected from a synthetic excmd atom):
+  vim.cmd('command! TestCmdA echo 1')
+  local C = require("cartographer")
+  C.clear()
+  C._test.handle_atom({ data = { type = "excmd", text = "TestCmdA" } })
+  assert(C.uses("command", "TestCmdA") == 1)
 
-Given (a <Plug> mapping):
-  text
-# we don't wrap the <Plug> mapping, but we still trigger it via another
-Execute (set & hook the mapping):
-  nnoremap <Plug>(aplug) :<C-U>s/x/s/<CR>
-  nnoremap doit <Plug>(aplug)
-  lua require("cartographer").clear()
-  CartographerDontSave
-  " this won't hook:
-  "CartographerHook! mapping <Plug>(aplug)
-  " this will hook:
-  CartographerHook! mapping doit
-Do (trigger the map):
-  doit
-Then (assert map is used):
-  let uses = luaeval('require("cartographer").uses("mapping", "doit")')
-  Assert uses == 1
-Expect (changed text):
-  test
+Given:
+  x
+Execute lua (bar-chained commands are both counted, via nvim_parse_cmd's nextcmd):
+  vim.cmd('command! -bar TestCmdB1 echo 1')
+  vim.cmd('command! -bar TestCmdB2 echo 2')
+  local C = require("cartographer")
+  C.clear()
+  C._test.handle_atom({ data = { type = "excmd", text = "TestCmdB1 | TestCmdB2 arg" } })
+  assert(C.uses("command", "TestCmdB1") == 1)
+  assert(C.uses("command", "TestCmdB2") == 1)
 
-Given (a <silent> mapping):
-  text
-# we install a <Plug> mapping to preserve <silent>, ensure it is triggered
-Execute (set & hook the mapping):
-  nnoremap <silent> abc :<C-U>s/x/s/<CR>
-  lua require("cartographer").clear()
-  CartographerDontSave
-  CartographerHook! mapping abc
-Do (trigger the map):
-  abc
-Then (assert map is used):
-  let uses = luaeval('require("cartographer").uses("mapping", "abc")')
-  Assert uses == 1
-Expect (changed text):
-  test
+Given:
+  x
+Execute lua (a buffer-local command is matched via the current buffer):
+  -- `nvim_parse_cmd` has no buffer parameter (always resolves against the
+  -- *current* buffer), so - just like a real (deferred) `CmdAtom` callback,
+  -- which fires with the same buffer current as when the action happened -
+  -- this must be called with the buffer-local command's buffer current.
+  local bufnr = vim.api.nvim_create_buf(false, true)
+  local C = require("cartographer")
+  vim.api.nvim_buf_call(bufnr, function()
+    vim.cmd('command! -buffer TestBufCmd echo 1')
+    C.clear()
+    C._test.handle_atom({ data = { type = "excmd", text = "TestBufCmd" }, buf = bufnr })
+  end)
+  assert(C.uses("command", "TestBufCmd") == 1)
+  vim.api.nvim_buf_delete(bufnr, { force = true })
 
-Given (an attempt to hook a <Plug> mapping):
-  text
-Execute (set & hook the mapping):
-  nnoremap <Plug>(abc) xyz
-  lua require("cartographer").clear()
-  CartographerDontSave
-Execute (attempt to hook it, assert error):
-  let caught = 0
-  try
-    CartographerHook! mapping <Plug>(abc)
-  catch /can't hook mapping/
-    let caught = 1
-  endtry
-  Assert caught
+Given:
+  x
+Execute lua (a composite mapping: its lhs is tracked, and a nested excmd subatom counts as command usage):
+  vim.cmd('command! TestCmdC echo 1')
+  vim.keymap.set('n', '<F19>', ':TestCmdC<CR>', {})
+  local C = require("cartographer")
+  C.clear()
+  local raw_lhs = vim.api.nvim_replace_termcodes('<F19>', true, true, true)
+  C._test.handle_atom({
+    data = {
+      type = "mapping",
+      lhs = raw_lhs,
+      atoms = {
+        { type = "excmd", text = "TestCmdC" },
+        { type = "motion", cmd = "l" },
+      },
+    },
+  })
+  assert(C.uses("mapping", "<F19>") == 1)
+  assert(C.uses("command", "TestCmdC") == 1)
 
-Given (a command with a literal '<'):
-  line0
-  line1
-Execute (set & hook the mapping):
-  command! -bang WithLt normal<bang> $Cend
-  lua require("cartographer").clear()
-  CartographerDontSave
-  CartographerHook! command WithLt
-Do (run the command):
-  :WithLt\<CR>j:WithLt!\<CR>
-Then (assert command is used):
-  let uses = luaeval('require("cartographer").uses("command", "WithLt")')
-  Assert uses == 2
-  CartographerUnhook command WithLt
-Expect (changed text):
-  lineend
-  lineend
+Given:
+  x
+Execute lua (an iabbrev is detected via a synthetic insert atom):
+  vim.cmd('iabbrev testabbrevd foo')
+  local C = require("cartographer")
+  C.clear()
+  local lhs, rhs = "testabbrevd", "foo"
+  local text = lhs .. ("\b"):rep(#lhs) .. rhs .. " "
+  C._test.handle_atom({ data = { type = "insert", text = text } })
+  assert(C.uses("abbrev", "testabbrevd") == 1)
 
-Given (a mapping returning a termcode while in commandline mode):
-  line0
-Execute (set & hook the mapping):
-  nnoremap <expr> CA ":\<C-U>call append('$', 'hi')\<Left>\<Left>\<Left>x\<CR>"
-  lua require("cartographer").clear()
-  CartographerDontSave
-  CartographerHook! mapping CA
-Do (execute the mapping):
-  CA
-Then (assert command is used):
-  let uses = luaeval('require("cartographer").uses("mapping", "CA")')
-  Assert uses == 1
-Expect (changed text):
-  line0
-  hxi
+Given:
+  x
+Execute lua (the same iabbrev used twice in one insert session is counted twice, not once):
+  vim.cmd('iabbrev testabbreve bar')
+  local C = require("cartographer")
+  C.clear()
+  local lhs, rhs = "testabbreve", "bar"
+  local once = lhs .. ("\b"):rep(#lhs) .. rhs .. " "
+  C._test.handle_atom({ data = { type = "insert", text = once .. once } })
+  assert(C.uses("abbrev", "testabbreve") == 2)
 
-Given (a simple mapping with a termcode):
-  line0
-Execute (set & hook the mapping):
-  nnoremap T ihello<Esc>
-  lua require("cartographer").clear()
-  CartographerDontSave
-  CartographerHook! mapping T
-Do (execute the mapping):
-  T
-Then (assert mapping is used):
-  let uses = luaeval('require("cartographer").uses("mapping", "T")')
-  Assert uses == 1
-Execute (unhook the mapping):
-  CartographerUnhook mapping T
-Do (execute the mapping again):
-  TTT
-Then (assert mapping is not used again / not still hooked):
-  let uses = luaeval('require("cartographer").uses("mapping", "T")')
-  Assert uses == 1
-Expect (changed text):
-  hellhellhelloooline0
+Given:
+  x
+Execute lua (an <expr> iabbrev is detected too, end to end, not just via the matcher directly):
+  vim.cmd("iabbrev <expr> testabbrevf 'rhs'")
+  local C = require("cartographer")
+  C.clear()
+  -- what Neovim actually produces: the lhs, backspaced over, then whatever
+  -- the expression evaluated to (here "rhs", not the expression source "'rhs'")
+  local text = "testabbrevf" .. ("\b"):rep(#"testabbrevf") .. "rhs "
+  C._test.handle_atom({ data = { type = "insert", text = text } })
+  assert(C.uses("abbrev", "testabbrevf") == 1)
 
-Given (an expr mapping with termcodes):
-  line0
-Execute (set & hook the mapping):
-  nnoremap <expr> T "ihello\<Esc>"
-  lua require("cartographer").clear()
-  CartographerDontSave
-  CartographerHook! mapping T
-Do (execute the mapping):
-  T
-Then (assert mapping is used):
-  let uses = luaeval('require("cartographer").uses("mapping", "T")')
-  Assert uses == 1
-Execute (unhook the mapping):
-  CartographerUnhook mapping T
-Do (execute the mapping again):
-  TTT
-Then (assert mapping is not used again / not still hooked):
-  let uses = luaeval('require("cartographer").uses("mapping", "T")')
-  Assert uses == 1
-Expect (changed text):
-  hellhellhelloooline0
+Given:
+  x
+Execute lua (cartographer's own commands are never tracked, so they can't appear in their own report):
+  local C = require("cartographer")
+  C.clear()
+  C._test.handle_atom({ data = { type = "excmd", text = "CartographerLog" } })
+  local ok = pcall(C.uses, "command", "CartographerLog")
+  assert(ok == false, "CartographerLog should never be tracked")
 
-Given (a silent mapping):
-  line0
-Execute (set & hook the mapping):
-  nnoremap <silent> T ihello<Esc>
-  lua require("cartographer").clear()
-  CartographerDontSave
-  CartographerHook! mapping T
-  " assert the <Plug> map exists
-  Assert len(mapcheck("<Plug>(cart_T)")) > 0
-  " remap <Plug> so we can detect if it's used
-  let g:plug_maps_T = 0
-  function! Cart_T()
-    let g:plug_maps_T += 1
-    return "ihello\<Esc>"
-  endfunction
-  nmap <expr> <Plug>(cart_T) Cart_T()
-Do (execute the mapping):
-  T
-Then (assert mapping is used):
-  let uses = luaeval('require("cartographer").uses("mapping", "T")')
-  Assert uses == 1
-  Assert g:plug_maps_T == 1
-Execute (unhook the mapping):
-  CartographerUnhook mapping T
-Do (execute the mapping again):
-  TTT
-Then (assert mapping is not used again / not still hooked and <Plug> map is gone):
-  let uses = luaeval('require("cartographer").uses("mapping", "T")')
-  Assert uses == 1
-  Assert g:plug_maps_T == 1
-  " assert the <Plug> map is deleted
-  Assert len(mapcheck("<Plug>(cart_T)")) == 0
-Expect (changed text):
-  hellhellhelloooline0
+Given:
+  x
+Execute lua (a late-defined command is picked up with no manual re-scan needed):
+  local C = require("cartographer")
+  C.clear()
+  -- defined only now, after the plugin's initial startup scan - still works,
+  -- since matching queries the live command table rather than a cached one
+  vim.cmd('command! TestCmdLate echo 1')
+  C._test.handle_atom({ data = { type = "excmd", text = "TestCmdLate" } })
+  assert(C.uses("command", "TestCmdLate") == 1)
 
-Given (a command):
-  line0
-  line1
-Execute (set & hook the command):
-  command! -bang WithLt normal<bang> $Cend
-  lua require("cartographer").clear()
-  CartographerDontSave
-  CartographerHook! command WithLt
-Do (execute the command):
-  :WithLt\<CR>
-Then (assert command is used):
-  let uses = luaeval('require("cartographer").uses("command", "WithLt")')
-  Assert uses == 1
-Expect (changed text):
-  lineend
-  line1
-Execute (unhook the command):
-  CartographerUnhook command WithLt
-Do (execute the command again):
-  j:WithLt\<CR>:WithLt\<CR>
-Then (assert command is not used again / not still hooked):
-  let uses = luaeval('require("cartographer").uses("command", "WithLt")')
-  Assert uses == 1
-Expect (changed text):
-  line0
-  lineenend
-
-Given (an abbreviation):
-  text
-Execute (set & hook the abbrev):
-  iabbrev abc HELLO
-  lua require("cartographer").clear()
-  CartographerDontSave
-  CartographerHook! abbrev abc
-Do (trigger the abbrev):
-  iabc
-Then (assert abbrev is used):
-  let uses = luaeval('require("cartographer").uses("abbrev", "abc")')
-  Assert uses == 1
-Expect (changed text):
-  HELLOtext
-
-Given (a lua callback command):
-  text
-Execute (set & hook the command):
-  lua vim.api.nvim_create_user_command('Abc', function() return 3 end, {})
-  lua require("cartographer").clear()
-  CartographerDontSave
-  CartographerHook! command Abc
-  Abc
-Then (assert command is used):
-  let uses = luaeval('require("cartographer").uses("command", "Abc")')
-  Assert uses == 1
-  lua assert(vim.api.nvim_get_commands({}).Abc.callback({args = ""}) == 3)
-Expect (no changes):
-  text
+Given:
+  x
+Execute lua (uses() distinguishes "known but not used" from "not known at all"):
+  vim.cmd('command! TestCmdG echo 1')
+  local C = require("cartographer")
+  C.clear()
+  local ok, err = pcall(C.uses, "command", "TestCmdG")
+  assert(ok == false and tostring(err):match("known but not used"), tostring(err))
+  local ok2, err2 = pcall(C.uses, "command", "ThisCommandDoesNotExist")
+  assert(ok2 == false and tostring(err2):match("not known"), tostring(err2))
