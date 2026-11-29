@@ -28,7 +28,7 @@ DIR_LOG = nil
 
 ---@alias UsageSummary { [string]: UsageSummaryEntry }
 
----@alias HookType "command" | "mapping" | "abbrev"
+---@alias TrackType "command" | "mapping" | "abbrev"
 
 ---@class KnownTypeEntries
 ---@field command { [string]: true } Known command names
@@ -38,14 +38,12 @@ DIR_LOG = nil
 -- Forward declarations
 ---@type fun(sid: integer, default: boolean|nil): string?
 local scriptname
----@type fun(sid: integer, ty: HookType, entry: string)
+---@type fun(sid: integer, ty: TrackType, entry: string)
 local log_timestamp
----@type fun(map: { [integer]: any }, sid: integer, ty: HookType): table
+---@type fun(map: { [integer]: any }, sid: integer, ty: TrackType): table
 local log_entry
----@type fun(sid: integer, ty: HookType, desc: string): Timestamps
+---@type fun(sid: integer, ty: TrackType, desc: string): Timestamps
 local log_create
----@type fun(sid: integer, type: HookType, desc: string)
-local log_known
 ---@type fun(tbl: table, filename: string): boolean
 local save_table
 ---@type fun(filename: string): table?
@@ -54,16 +52,14 @@ local load_table
 local fname_to_sid
 ---@type fun(msg: string)
 local emit_err
----@type fun(ty: HookType, key: string): boolean
-local is_excluded
----@type fun()
-local rebuild_lookups
 ---@type fun(ev: table)
 local handle_atom
 ---@type fun(tbl: { [integer|string]: ScriptTypeEntries }, has_sid: boolean)
 local show_entries
 ---@type fun(fname: string, vimruntime: string?): boolean
 local is_runtime_script
+---@type fun(): { [integer]: KnownTypeEntries }
+local scan_known
 
 ---@type { [integer]: ScriptTypeEntries }
 local scriptlog = {} --[[
@@ -86,24 +82,10 @@ local scriptlog = {} --[[
 	}
 ]]
 
----@type { [integer]: KnownTypeEntries }
--- Everything currently known to be trackable, grouped by script-id.
-local known = {}
-
----@type { [HookType]: { [string]: true } }
--- User opt-outs via `:CartographerUnhook <type> <name>`.
-local excluded = { command = {}, mapping = {}, abbrev = {} }
-
----@type { [HookType]: boolean }
--- Set by `:CartographerUnhook` with no args; cleared by `:CartographerHook` with no args.
-local disabled = { command = false, mapping = false, abbrev = false }
-
 ---@type { [string]: true }
 -- Cartographer's own commands: never tracked, so they don't show up in their own report.
 local OWN_COMMANDS = {
 	CartographerLog = true,
-	CartographerHook = true,
-	CartographerUnhook = true,
 	CartographerDontSave = true,
 	CartographerRejects = true,
 }
@@ -111,24 +93,10 @@ local OWN_COMMANDS = {
 ---@type boolean
 local autocmd_installed = false
 
----@type { [string]: integer }     -- command name -> sid
-local cmd_lookup = {}
----@type { [string]: integer }     -- mapping lhs (key-notation) -> sid
-local mapping_lookup = {}
----@type { [string]: { sid: integer, rhs: string? } } -- abbrev lhs -> { sid, rhs }
-local abbrev_lookup = {}
-
 ---@type { [string]: ScriptTypeEntries }
 local scripts_gone = {} -- { [fname] = <types> }
 ---@type boolean
 local drop_scripts_gone = false
-
----@param ty  HookType
----@param key string Command name or mapping/abbrev lhs
----@return boolean
-function is_excluded(ty, key)
-	return excluded[ty][key] == true
-end
 
 ---@param lhs string
 ---@return boolean
@@ -138,7 +106,7 @@ end
 
 ---@param map { [integer]: any }
 ---@param sid integer
----@param ty  HookType
+---@param ty  TrackType
 ---@return table
 function log_entry(map, sid, ty)
 	local log = map[sid]
@@ -155,16 +123,7 @@ function log_entry(map, sid, ty)
 end
 
 ---@param sid  integer
----@param type HookType
----@param desc string Command name or mapping/abbrev lhs
----@return nil
-function log_known(sid, type, desc)
-	local entry = log_entry(known, sid, type)
-	entry[desc] = true
-end
-
----@param sid  integer
----@param ty   HookType
+---@param ty   TrackType
 ---@param desc string Command name or mapping lhs
 ---@return Timestamps
 function log_create(sid, ty, desc)
@@ -178,7 +137,7 @@ function log_create(sid, ty, desc)
 end
 
 ---@param sid   integer
----@param ty    HookType
+---@param ty    TrackType
 ---@param entry string Command name or mapping/abbrev lhs
 ---@return nil
 function log_timestamp(sid, ty, entry)
@@ -299,76 +258,45 @@ function show_entries(tbl, has_sid)
 	end
 end
 
----@return nil
-local function register_commands()
+---@return { [integer]: KnownTypeEntries }
+function scan_known()
+	local known = {}
+
 	for name, cmd in pairs(vim.api.nvim_get_commands {}) do
-		if not OWN_COMMANDS[name] and not is_excluded("command", name) then
-			log_known(cmd.script_id, "command", name)
-			cmd_lookup[name] = cmd.script_id
+		if not OWN_COMMANDS[name] then
+			log_entry(known, cmd.script_id, "command")[name] = true
 		end
+	end
+
+	for _, m in pairs(vim.api.nvim_get_keymap('')) do
+		if not is_plug_mapping(m.lhs) then
+			log_entry(known, m.sid, "mapping")[m.lhs] = true
+		end
+	end
+
+	for _, a in pairs(vim.api.nvim_get_keymap('ia')) do
+		log_entry(known, a.sid, "abbrev")[a.lhs] = true
 	end
 
 	for _, buf in ipairs(vim.api.nvim_list_bufs()) do
 		if vim.api.nvim_buf_is_loaded(buf) then
 			for name, cmd in pairs(vim.api.nvim_buf_get_commands(buf, {})) do
-				if not OWN_COMMANDS[name] and not is_excluded("command", name) then
-					log_known(cmd.script_id, "command", name)
+				if not OWN_COMMANDS[name] then
+					log_entry(known, cmd.script_id, "command")[name] = true
 				end
 			end
-		end
-	end
-end
-
----@return nil
-local function register_mappings()
-	for _, m in pairs(vim.api.nvim_get_keymap('')) do
-		if not is_plug_mapping(m.lhs) and not is_excluded("mapping", m.lhs) then
-			log_known(m.sid, "mapping", m.lhs)
-			mapping_lookup[m.lhs] = m.sid
-		end
-	end
-
-	for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-		if vim.api.nvim_buf_is_loaded(buf) then
 			for _, m in pairs(vim.api.nvim_buf_get_keymap(buf, '')) do
-				if not is_plug_mapping(m.lhs) and not is_excluded("mapping", m.lhs) then
-					log_known(m.sid, "mapping", m.lhs)
+				if not is_plug_mapping(m.lhs) then
+					log_entry(known, m.sid, "mapping")[m.lhs] = true
 				end
 			end
-		end
-	end
-end
-
----@return nil
-local function register_abbrevs()
-	for _, a in pairs(vim.api.nvim_get_keymap('ia')) do
-		if not is_excluded("abbrev", a.lhs) then
-			log_known(a.sid, "abbrev", a.lhs)
-			abbrev_lookup[a.lhs] = { sid = a.sid, rhs = a.rhs }
-		end
-	end
-
-	for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-		if vim.api.nvim_buf_is_loaded(buf) then
 			for _, a in pairs(vim.api.nvim_buf_get_keymap(buf, 'ia')) do
-				if not is_excluded("abbrev", a.lhs) then
-					log_known(a.sid, "abbrev", a.lhs)
-				end
+				log_entry(known, a.sid, "abbrev")[a.lhs] = true
 			end
 		end
 	end
-end
 
----@return nil
-function rebuild_lookups()
-	known = {}
-	cmd_lookup = {}
-	mapping_lookup = {}
-	abbrev_lookup = {}
-
-	register_commands()
-	register_mappings()
-	register_abbrevs()
+	return known
 end
 
 ---@param lhs string Known abbrev lhs
@@ -387,10 +315,6 @@ end
 ---@param text string?  Ex cmdline text (`CmdAtom` `data.text`)
 ---@return nil
 local function handle_excmd(text)
-	if disabled.command then
-		return
-	end
-
 	-- `nvim_parse_cmd` always resolves the command name against the
 	-- current buffer's buffer-local commands (+globals).
 	--
@@ -404,14 +328,14 @@ local function handle_excmd(text)
 		end
 
 		local name = parsed.cmd
-		if name ~= nil and name ~= "" and not OWN_COMMANDS[name] and not is_excluded("command", name) then
+		if name ~= nil and name ~= "" and not OWN_COMMANDS[name] then
 			local ok_buf, buf_cmd = pcall(vim.api.nvim_buf_get_commands, 0, {})
 			if ok_buf and buf_cmd[name] then
 				log_timestamp(buf_cmd[name].script_id, "command", name)
 			else
-				local sid = cmd_lookup[name]
-				if sid then
-					log_timestamp(sid, "command", name)
+				local cmd = vim.api.nvim_get_commands({})[name]
+				if cmd then
+					log_timestamp(cmd.script_id, "command", name)
 				end
 			end
 		end
@@ -424,13 +348,13 @@ end
 ---@param bufnr integer?
 ---@return nil
 local function handle_insert(text, bufnr)
-	if disabled.abbrev or text == nil or text == "" then
+	if text == nil or text == "" then
 		return
 	end
 
-	for lhs, ent in pairs(abbrev_lookup) do
-		if not is_excluded("abbrev", lhs) and match_abbrev(text, lhs, ent.rhs) then
-			log_timestamp(ent.sid, "abbrev", lhs)
+	for _, a in pairs(vim.api.nvim_get_keymap("ia")) do
+		if match_abbrev(text, a.lhs, a.rhs) then
+			log_timestamp(a.sid, "abbrev", a.lhs)
 		end
 	end
 
@@ -438,7 +362,7 @@ local function handle_insert(text, bufnr)
 		local ok, buf_abbrevs = pcall(vim.api.nvim_buf_get_keymap, bufnr, "ia")
 		if ok then
 			for _, a in pairs(buf_abbrevs) do
-				if not is_excluded("abbrev", a.lhs) and match_abbrev(text, a.lhs, a.rhs) then
+				if match_abbrev(text, a.lhs, a.rhs) then
 					log_timestamp(a.sid, "abbrev", a.lhs)
 				end
 			end
@@ -467,30 +391,27 @@ end
 ---@param bufnr integer?
 ---@return nil
 local function handle_mapping_lhs(data, bufnr)
-	if disabled.mapping then
-		return
-	end
-
 	local lhs = data.lhs
 	if lhs == nil or lhs == "" then
 		return
 	end
 
 	local notation = vim.fn.keytrans(lhs)
-	if is_plug_mapping(notation) or is_excluded("mapping", notation) then
+	if is_plug_mapping(notation) then
 		return
 	end
 
-	local sid = mapping_lookup[notation]
-	if sid then
-		log_timestamp(sid, "mapping", notation)
+	for _, m in pairs(vim.api.nvim_get_keymap('')) do
+		if m.lhs == notation then
+			log_timestamp(m.sid, "mapping", notation)
+		end
 	end
 
 	if bufnr then
 		local ok, buf_maps = pcall(vim.api.nvim_buf_get_keymap, bufnr, '')
 		if ok then
 			for _, m in pairs(buf_maps) do
-				if m.lhs == notation and not is_excluded("mapping", notation) then
+				if m.lhs == notation then
 					log_timestamp(m.sid, "mapping", notation)
 				end
 			end
@@ -526,50 +447,6 @@ local function ensure_autocmd()
 end
 
 ---@return nil
-local function hook_all()
-	ensure_autocmd()
-	rebuild_lookups()
-end
-
----@param name  string Command name
----@return integer? sid
-local function find_command(name)
-	local cmd = vim.api.nvim_get_commands({})[name]
-	if cmd then
-		return cmd.script_id
-	end
-	for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-		if vim.api.nvim_buf_is_loaded(buf) then
-			local buf_cmd = vim.api.nvim_buf_get_commands(buf, {})[name]
-			if buf_cmd then
-				return buf_cmd.script_id
-			end
-		end
-	end
-end
-
----@param mode "mapping"|"abbrev"
----@param name string lhs
----@return integer? sid
-local function find_keymap(mode, name)
-	local nmode = mode == "abbrev" and "ia" or ""
-	for _, m in pairs(vim.api.nvim_get_keymap(nmode)) do
-		if m.lhs == name then
-			return m.sid
-		end
-	end
-	for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-		if vim.api.nvim_buf_is_loaded(buf) then
-			for _, m in pairs(vim.api.nvim_buf_get_keymap(buf, nmode)) do
-				if m.lhs == name then
-					return m.sid
-				end
-			end
-		end
-	end
-end
-
----@return nil
 function M.install()
 	if vim.fn.exists("##CmdAtom") ~= 1 then
 		error(
@@ -578,7 +455,7 @@ function M.install()
 		)
 	end
 
-	hook_all()
+	ensure_autocmd()
 
 	local log_with_scriptnames = load_table(FNAME_LOG) or {}
 	local got_reject = false
@@ -701,7 +578,7 @@ function M.show_log(q_bang)
 	show_entries(scriptlog, true)
 
 	if q_bang:len() > 0 then
-		for sid, _ in pairs(known) do
+		for sid, _ in pairs(scan_known()) do
 			if not scriptlog[sid] then
 				local fname = scriptname(sid, false)
 
@@ -713,126 +590,7 @@ function M.show_log(q_bang)
 	end
 end
 
----@param args    string[]  Either `{}` (hook all) or `{ type, name }` (hook one)
----@param q_bang  string    `"!"` to suppress "already hooked" errors
----@return nil
-function M.hook(args, q_bang)
-	local function usage()
-		error("usage: hook | hook <type> <name>")
-	end
-	local type, name
-	local bang = q_bang:len() > 0
-
-	if #args == 2 then
-		type, name = unpack(args)
-	elseif #args ~= 0 then
-		usage()
-	end
-
-	if type == nil then
-		disabled.command = false
-		disabled.mapping = false
-		disabled.abbrev = false
-		hook_all()
-		return
-	end
-
-	if type ~= "mapping" and type ~= "abbrev" and type ~= "command" then
-		usage()
-	end
-
-	local was_excluded = is_excluded(type, name)
-	excluded[type][name] = nil
-
-	local sid
-	if type == "command" then
-		sid = find_command(name)
-	else
-		sid = find_keymap(type, name)
-	end
-
-	if sid == nil then
-		if was_excluded then
-			excluded[type][name] = true -- not found: restore the exclusion
-		end
-		error(("no %s found for \"%s\""):format(type, name))
-	end
-
-	local already_known = known[sid] and known[sid][type] and known[sid][type][name]
-	if already_known and not was_excluded then
-		if not bang then
-			error(("%s %s already hooked"):format(type, name))
-		end
-		return
-	end
-
-	log_known(sid, type, name)
-	if type == "command" then
-		cmd_lookup[name] = sid
-	elseif type == "mapping" then
-		mapping_lookup[name] = sid
-	else
-		local rhs
-		for _, a in pairs(vim.api.nvim_get_keymap("ia")) do
-			if a.lhs == name then
-				rhs = a.rhs
-			end
-		end
-		abbrev_lookup[name] = { sid = sid, rhs = rhs }
-	end
-end
-
----@param args    string[]  Either `{}` (unhook all) or `{ type, name }` (unhook one)
----@return nil
-function M.unhook(args)
-	local function usage()
-		error("usage: unhook | unhook <type> <name>")
-	end
-	local type, name
-
-	if #args == 2 then
-		type, name = unpack(args)
-	elseif #args ~= 0 then
-		usage()
-	end
-
-	if type == nil then
-		disabled.command = true
-		disabled.mapping = true
-		disabled.abbrev = true
-		return
-	end
-
-	if type ~= "mapping" and type ~= "abbrev" and type ~= "command" then
-		usage()
-	end
-
-	local sid
-	if type == "command" then
-		sid = find_command(name)
-	else
-		sid = find_keymap(type, name)
-	end
-
-	if sid == nil then
-		error(("no %s found for \"%s\""):format(type, name))
-	end
-
-	excluded[type][name] = true
-
-	if known[sid] and known[sid][type] then
-		known[sid][type][name] = nil
-	end
-	if type == "command" then
-		cmd_lookup[name] = nil
-	elseif type == "mapping" then
-		mapping_lookup[name] = nil
-	else
-		abbrev_lookup[name] = nil
-	end
-end
-
----@param type HookType
+---@param type TrackType
 ---@param name string   Command name or mapping lhs
 ---@return integer      Total use count across all sessions
 function M.uses(type, name)
@@ -854,7 +612,7 @@ function M.uses(type, name)
 
 	if not found then
 		local is_known = false
-		for _, known_types in pairs(known) do
+		for _, known_types in pairs(scan_known()) do
 			for name_, _ in pairs(known_types[type] or {}) do
 				if name_ == name then
 					is_known = true
@@ -888,7 +646,7 @@ function M.usage_summary()
 		}}
 	]]
 
-	for sid, known_types in pairs(known) do
+	for sid, known_types in pairs(scan_known()) do
 		local fname = scriptname(sid, false)
 
 		if fname then

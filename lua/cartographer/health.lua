@@ -72,7 +72,7 @@ M.check = function()
 		local types = script_summary[fname]
 		---@type string[]
 		local used = {}
-		---@type table<HookType, string[]>
+		---@type table<TrackType, string[]>
 		local no_uses = {}
 		---@type string[]
 		local old_uses = {}

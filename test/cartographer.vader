@@ -35,7 +35,6 @@ Given:
 Execute lua (a directly-typed command is detected from a synthetic excmd atom):
   vim.cmd('command! TestCmdA echo 1')
   local C = require("cartographer")
-  C.hook({}, "")
   C.clear()
   C._test.handle_atom({ data = { type = "excmd", text = "TestCmdA" } })
   assert(C.uses("command", "TestCmdA") == 1)
@@ -46,7 +45,6 @@ Execute lua (bar-chained commands are both counted, via nvim_parse_cmd's nextcmd
   vim.cmd('command! -bar TestCmdB1 echo 1')
   vim.cmd('command! -bar TestCmdB2 echo 2')
   local C = require("cartographer")
-  C.hook({}, "")
   C.clear()
   C._test.handle_atom({ data = { type = "excmd", text = "TestCmdB1 | TestCmdB2 arg" } })
   assert(C.uses("command", "TestCmdB1") == 1)
@@ -63,7 +61,6 @@ Execute lua (a buffer-local command is matched via the current buffer):
   local C = require("cartographer")
   vim.api.nvim_buf_call(bufnr, function()
     vim.cmd('command! -buffer TestBufCmd echo 1')
-    C.hook({}, "")
     C.clear()
     C._test.handle_atom({ data = { type = "excmd", text = "TestBufCmd" }, buf = bufnr })
   end)
@@ -76,7 +73,6 @@ Execute lua (a composite mapping: its lhs is tracked, and a nested excmd subatom
   vim.cmd('command! TestCmdC echo 1')
   vim.keymap.set('n', '<F19>', ':TestCmdC<CR>', {})
   local C = require("cartographer")
-  C.hook({}, "")
   C.clear()
   local raw_lhs = vim.api.nvim_replace_termcodes('<F19>', true, true, true)
   C._test.handle_atom({
@@ -97,7 +93,6 @@ Given:
 Execute lua (an iabbrev is detected via a synthetic insert atom):
   vim.cmd('iabbrev testabbrevd foo')
   local C = require("cartographer")
-  C.hook({}, "")
   C.clear()
   local lhs, rhs = "testabbrevd", "foo"
   local text = lhs .. ("\b"):rep(#lhs) .. rhs .. " "
@@ -108,7 +103,6 @@ Given:
   x
 Execute lua (cartographer's own commands are never tracked, so they can't appear in their own report):
   local C = require("cartographer")
-  C.hook({}, "")
   C.clear()
   C._test.handle_atom({ data = { type = "excmd", text = "CartographerLog" } })
   local ok = pcall(C.uses, "command", "CartographerLog")
@@ -116,63 +110,22 @@ Execute lua (cartographer's own commands are never tracked, so they can't appear
 
 Given:
   x
-Execute lua (CartographerUnhook stops tracking a command without touching its definition; CartographerHook resumes it):
-  vim.cmd('command! TestCmdE echo 1')
+Execute lua (a late-defined command is picked up with no manual re-scan needed):
   local C = require("cartographer")
-  C.hook({}, "")
   C.clear()
-
-  C._test.handle_atom({ data = { type = "excmd", text = "TestCmdE" } })
-  assert(C.uses("command", "TestCmdE") == 1)
-
-  C.unhook({ "command", "TestCmdE" })
-  C._test.handle_atom({ data = { type = "excmd", text = "TestCmdE" } })
-  assert(C.uses("command", "TestCmdE") == 1, "unhooked: the second use shouldn't be counted")
-  assert(vim.api.nvim_get_commands({}).TestCmdE ~= nil, "unhook must not delete/replace the command itself")
-
-  C.hook({ "command", "TestCmdE" }, "")
-  C._test.handle_atom({ data = { type = "excmd", text = "TestCmdE" } })
-  assert(C.uses("command", "TestCmdE") == 2, "re-hooked: this use should count")
-
-Given:
-  x
-Execute lua (hooking an already-hooked item errors, unless bang is given):
-  vim.cmd('command! TestCmdF echo 1')
-  local C = require("cartographer")
-  C.hook({}, "")
-  local ok1 = pcall(C.hook, { "command", "TestCmdF" }, "")
-  assert(ok1 == false, "already hooked (by hook_all) without bang should error")
-  local ok2 = pcall(C.hook, { "command", "TestCmdF" }, "!")
-  assert(ok2 == true, "bang suppresses the already-hooked error")
+  -- defined only now, after the plugin's initial startup scan - still works,
+  -- since matching queries the live command table rather than a cached one
+  vim.cmd('command! TestCmdLate echo 1')
+  C._test.handle_atom({ data = { type = "excmd", text = "TestCmdLate" } })
+  assert(C.uses("command", "TestCmdLate") == 1)
 
 Given:
   x
 Execute lua (uses() distinguishes "known but not used" from "not known at all"):
   vim.cmd('command! TestCmdG echo 1')
   local C = require("cartographer")
-  C.hook({}, "")
   C.clear()
   local ok, err = pcall(C.uses, "command", "TestCmdG")
   assert(ok == false and tostring(err):match("known but not used"), tostring(err))
   local ok2, err2 = pcall(C.uses, "command", "ThisCommandDoesNotExist")
   assert(ok2 == false and tostring(err2):match("not known"), tostring(err2))
-
-Given:
-  x
-Execute (the :CartographerHook / :CartographerUnhook Ex commands round-trip through to the Lua API):
-  command! TestCmdH echo 1
-  CartographerHook
-  lua require("cartographer").clear()
-  CartographerUnhook command TestCmdH
-  lua require("cartographer")._test.handle_atom({ data = { type = "excmd", text = "TestCmdH" } })
-  let ok = 1
-  try
-    let uses = luaeval('require("cartographer").uses("command", "TestCmdH")')
-  catch
-    let ok = 0
-  endtry
-  Assert !ok, "unhooked via the Ex command: shouldn't be tracked"
-  CartographerHook! command TestCmdH
-  lua require("cartographer")._test.handle_atom({ data = { type = "excmd", text = "TestCmdH" } })
-  let uses = luaeval('require("cartographer").uses("command", "TestCmdH")')
-  Assert uses == 1
