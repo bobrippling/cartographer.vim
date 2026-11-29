@@ -22,13 +22,14 @@ Before:
 
 Given:
   x
-Execute lua (match_abbrev detects the iabbrev backspace/retype keystroke pattern):
+Execute lua (count_abbrev_matches detects, and counts, the iabbrev backspace/retype keystroke pattern):
   local T = require("cartographer")._test
-  assert(T.match_abbrev("teh\b\b\bthe ", "teh", "the") == true, "should match the lhs+backspaces+rhs pattern")
-  assert(T.match_abbrev("the", "teh", "the") == false, "the final text alone (no backspace dance) shouldn't match")
-  assert(T.match_abbrev("tehx", "teh", "the") == false, "no replacement text present")
-  assert(T.match_abbrev("teh\b\b\bthe ", "teh", nil) == false, "no static rhs (e.g. an <expr> abbrev) never matches")
-  assert(T.match_abbrev("teh\b\b\bthe ", "teh", "") == false, "empty rhs never matches")
+  assert(T.count_abbrev_matches("teh\b\b\bthe ", "teh", "the") == 1, "should match the lhs+backspaces+rhs pattern once")
+  assert(T.count_abbrev_matches("teh\b\b\bthe teh\b\b\bthe ", "teh", "the") == 2, "the same abbrev used twice in one insert session must count twice")
+  assert(T.count_abbrev_matches("the", "teh", "the") == 0, "the final text alone (no backspace dance) shouldn't match")
+  assert(T.count_abbrev_matches("tehx", "teh", "the") == 0, "no replacement text present")
+  assert(T.count_abbrev_matches("teh\b\b\bthe ", "teh", nil) == 0, "no static rhs (e.g. an <expr> abbrev) never matches")
+  assert(T.count_abbrev_matches("teh\b\b\bthe ", "teh", "") == 0, "empty rhs never matches")
 
 Given:
   x
@@ -98,6 +99,17 @@ Execute lua (an iabbrev is detected via a synthetic insert atom):
   local text = lhs .. ("\b"):rep(#lhs) .. rhs .. " "
   C._test.handle_atom({ data = { type = "insert", text = text } })
   assert(C.uses("abbrev", "testabbrevd") == 1)
+
+Given:
+  x
+Execute lua (the same iabbrev used twice in one insert session is counted twice, not once):
+  vim.cmd('iabbrev testabbreve bar')
+  local C = require("cartographer")
+  C.clear()
+  local lhs, rhs = "testabbreve", "bar"
+  local once = lhs .. ("\b"):rep(#lhs) .. rhs .. " "
+  C._test.handle_atom({ data = { type = "insert", text = once .. once } })
+  assert(C.uses("abbrev", "testabbreve") == 2)
 
 Given:
   x

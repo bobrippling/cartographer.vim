@@ -299,14 +299,25 @@ end
 ---@param lhs string Known abbrev lhs
 ---@param rhs string? Known abbrev rhs
 ---@param text string Raw insert-session text (`CmdAtom` `data.text`)
----@return boolean
-local function match_abbrev(text, lhs, rhs)
+---@return integer count Non-overlapping occurrences found
+local function count_abbrev_matches(text, lhs, rhs)
 	if rhs == nil or rhs == "" then
-		return false -- <expr> abbrev, or otherwise no static rhs to match against
+		return 0 -- <expr> abbrev, or otherwise no static rhs to match against
 	end
 	local backspaces = ("\b"):rep(vim.fn.strchars(lhs))
 	local needle = lhs .. backspaces .. rhs
-	return text:find(needle, 1, true) ~= nil
+
+	local count = 0
+	local pos = 1
+	while true do
+		local s, e = text:find(needle, pos, true)
+		if not s then
+			break
+		end
+		count = count + 1
+		pos = e + 1
+	end
+	return count
 end
 
 ---@param text string?  Ex cmdline text (`CmdAtom` `data.text`)
@@ -350,7 +361,7 @@ local function handle_insert(text, bufnr)
 	end
 
 	for _, abbr in pairs(vim.api.nvim_get_keymap("ia")) do
-		if match_abbrev(text, abbr.lhs, abbr.rhs) then
+		for _ = 1, count_abbrev_matches(text, abbr.lhs, abbr.rhs) do
 			log_timestamp(abbr.sid, "abbrev", abbr.lhs)
 		end
 	end
@@ -359,7 +370,7 @@ local function handle_insert(text, bufnr)
 		local ok, buf_abbrevs = pcall(vim.api.nvim_buf_get_keymap, bufnr, "ia")
 		if ok then
 			for _, abbr in pairs(buf_abbrevs) do
-				if match_abbrev(text, abbr.lhs, abbr.rhs) then
+				for _ = 1, count_abbrev_matches(text, abbr.lhs, abbr.rhs) do
 					log_timestamp(abbr.sid, "abbrev", abbr.lhs)
 				end
 			end
@@ -696,7 +707,7 @@ end
 -- Exposed only for `test/cartographer.vader`'s `Execute`-only unit tests,
 -- which can't exercise real `CmdAtom` events.
 M._test = {
-	match_abbrev = match_abbrev,
+	count_abbrev_matches = count_abbrev_matches,
 	walk_atom = walk_atom,
 	handle_mapping_lhs = handle_mapping_lhs,
 	handle_atom = handle_atom,
