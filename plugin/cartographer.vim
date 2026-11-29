@@ -14,7 +14,8 @@ if !has("nvim")
 	throw "cartographer: can't observe commands/mappings - need neovim"
 endif
 if !exists('##CmdAtom')
-	throw "cartographer: this Neovim build does not support the `CmdAtom` autocmd event (:h CmdAtom); cartographer requires it and has no fallback"
+	echoerr "cartographer: no CmdAtom support, bailing"
+	finish
 endif
 
 " run later to capture late-loaded scripts

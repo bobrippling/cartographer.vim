@@ -456,13 +456,6 @@ end
 
 ---@return nil
 function M.install()
-	if vim.fn.exists("##CmdAtom") ~= 1 then
-		error(
-			"Cartographer: this Neovim build does not support the `CmdAtom` autocmd event (:h CmdAtom); "
-			.. "Cartographer requires it and has no fallback."
-		)
-	end
-
 	ensure_autocmd()
 
 	local log_with_scriptnames = load_table(FNAME_LOG) or {}
