@@ -22,8 +22,7 @@ if ! $types && ! $tests && ! $integration
 then
 	types=true
 	tests=true
-	# --integration is slower and needs a Neovim build supporting `:h CmdAtom`,
-	# so it's opt-in rather than part of the default run.
+	integration=true
 fi
 
 if $tests

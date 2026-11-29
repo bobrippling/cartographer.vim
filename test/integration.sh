@@ -31,7 +31,7 @@ fail=0
 checks=0
 
 cleanup() {
-	"$NVIM" --server "$SOCK" --remote-send ':qa!<CR>' >/dev/null 2>&1
+	"$NVIM" --headless --server "$SOCK" --remote-send ':qa!<CR>' >/dev/null 2>&1
 	if [ -n "${SERVER_PID:-}" ]; then
 		kill "$SERVER_PID" >/dev/null 2>&1
 	fi
@@ -77,8 +77,8 @@ if [ ! -S "$SOCK" ]; then
 	exit 1
 fi
 
-send(){ "$NVIM" --server "$SOCK" --remote-send "$1" >/dev/null 2>&1; }
-expr(){ "$NVIM" --server "$SOCK" --remote-expr "$1" 2>/dev/null; }
+send(){ "$NVIM" --headless --server "$SOCK" --remote-send "$1" >/dev/null 2>&1; }
+expr(){ "$NVIM" --headless --server "$SOCK" --remote-expr "$1" 2>/dev/null; }
 
 # give the deferred `install()` a moment to run before we start
 sleep 0.3
